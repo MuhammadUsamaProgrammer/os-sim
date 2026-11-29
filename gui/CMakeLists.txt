@@ -30,6 +30,7 @@ if(Qt6_FOUND AND Qt6Widgets_FOUND)
     HeapLab.h HeapLab.cpp
     SysMonTab.h SysMonTab.cpp
     JobControlTab.h JobControlTab.cpp
+    SyscallLabTab.h SyscallLabTab.cpp SyscallViews.h SyscallViews.cpp
     RtSchedTab.h RtSchedTab.cpp
     MlqTab.h MlqTab.cpp
     ModuleManager.h ModuleManager.cpp

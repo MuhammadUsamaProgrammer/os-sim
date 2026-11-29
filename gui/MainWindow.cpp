@@ -42,6 +42,8 @@
 #include "HeapLab.h"
 #include "SysMonTab.h"
 #include "JobControlTab.h"
+#include "SyscallLabTab.h"
+#include "SyscallViews.h"
 #include "RtSchedTab.h"
 #include "MlqTab.h"
 #include "LayoutAudit.h"
@@ -95,6 +97,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     procArea_->addTab(sysmon_, "System Monitor");
     jobs_ = new JobControlPage;
     procArea_->addTab(jobs_, "Job Control");
+    syscalls_ = new SyscallLabPage;               // Lab Journal 06: fork / wait / exit / exec laboratory
+    procArea_->addTab(syscalls_, "System Call Laboratory");
     tabs_->insertTab(1, new PageScroll(procArea_), "Processes");
     tabs_->addTab(new PageScroll(threads_), "Threads");
     tabs_->addTab(new PageScroll(ipc_), "IPC");
@@ -131,6 +135,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     connect(storage_, &StorageArea::logMessage, this, &MainWindow::appendLog);
     connect(sysmon_, &SystemMonitorPage::logMessage, this, &MainWindow::appendLog);
     connect(jobs_, &JobControlPage::logMessage, this, &MainWindow::appendLog);
+    connect(syscalls_, &SyscallLabPage::logMessage, this, &MainWindow::appendLog);
     connect(rt_, &RtSchedPage::logMessage, this, &MainWindow::appendLog);
     connect(mlq_, &MlqPage::logMessage, this, &MainWindow::appendLog);
     mlq_->setProcessProvider([this] {
@@ -160,6 +165,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
     registerModules();
     registerSamples();                   // central sample catalogue (gui/SampleCatalog.cpp)
+    syscalls_->setSampleLoader([this](const QString& id) { return samples_->load("processes.syscalls/" + id); });
     installSampleButtons();              // one Load Sample button per module page
     buildMenus();
     statusBar()->showMessage("Ready. Use the Load Sample button of any module (or File > Load Built-in Sample), or enter your own input.");
@@ -190,7 +196,7 @@ void MainWindow::registerModules() {
                           text(area, k), parent, area, area->widget(k));
     };
     children("scheduling", schedArea_, {"cpu", "mlq", "realtime"});
-    children("processes", procArea_, {"lifecycle", "monitor", "jobs"});
+    children("processes", procArea_, {"lifecycle", "monitor", "jobs", "syscalls"});
     children("memory", memArea_, {"replacement", "allocation", "paging", "segmentation", "demand", "swapping", "thrashing", "heap"});
     children("storage", storage_, {"explorer", "access", "blocks", "recovery"});
     // Pages whose playback is not a PlaybackBar
@@ -614,6 +620,8 @@ bool MainWindow::writeReport(const QString& base, QString* err) {
     T << "\n=== Multilevel queues ===\n" << mlq_->reportText();
     T << "\n=== Real-time scheduling ===\n" << rt_->reportText();
     T << "\n=== Job control (simulated shell) ===\n" << jobs_->reportText();
+    T << "\n=== System call laboratory ===\n" << syscalls_->reportText();
+    C << "\n## System call laboratory\n" << syscalls_->csvSection();
     T << "\n=== Storage and files (virtual disk) ===\n" << storage_->reportText();
     C << "\n" << storage_->csvSection();
     // 15. Event log
@@ -1266,6 +1274,133 @@ int MainWindow::runSelfTest() {
         }
     }
 
+    // ---- Processes > System Call Laboratory (Lab Journal 06 interpreter)
+    {
+        SyscallLabPage* sl = syscalls_;
+        showTab(sl);
+        int failedSamples = 0;
+        for (const syslab::LabSample& s : syslab::labSamples()) {
+            bool ok = sl->loadSample(QString::fromStdString(s.id)) && sl->lab() && sl->lab()->finished() && !sl->lab()->state().halted;
+            sl->runToEnd();
+            ok = ok && sl->shownPosition() == sl->lab()->length() && !sl->terminalText().isEmpty();
+            if (!ok) { ++failedSamples; std::printf("[selftest] syscall sample %s failed\n", s.id.c_str()); }
+        }
+        stCheck(failedSamples == 0, QString("syscall lab: all %1 samples load, run and show terminal output").arg(syslab::labSamples().size()));
+        sl->loadSample("task1");
+        sl->runToEnd();
+        stCheck(sl->terminalText().count("After fork()") == 2 && sl->terminalText().count("Before fork()") == 1 &&
+                sl->statistic("Total processes created") == "2" && sl->statistic("Child processes created") == "1",
+                "syscall lab Task 1: 1 x Before, 2 x After, 2 processes");
+        // playback controls: next / previous restore the earlier terminal, run / pause / stop
+        PlaybackBar* bar = sl->playback();
+        bar->stop();
+        bar->next(); bar->next(); bar->next();
+        QString t3 = sl->terminalText();
+        bar->next();
+        bar->prev();
+        stCheck(sl->shownPosition() == 3 && sl->terminalText() == t3, "syscall lab: Previous restores the terminal and the state");
+        bar->setIntervalMs(50);
+        bar->run();
+        bool moved = waitFor([&] { return bar->position() >= 2; }, 3000);
+        bar->pause();
+        int held = bar->position();
+        QApplication::processEvents();
+        stCheck(moved && !bar->playing() && bar->position() == held, "syscall lab: Run plays, Pause holds the position");
+        bar->stop();
+        stCheck(sl->shownPosition() == 0, "syscall lab: Stop returns to the initial state");
+        // inspector
+        sl->loadSample("task4");
+        sl->runToEnd();
+        sl->selectProcess(21141);
+        QString ins = sl->inspectorText();
+        stCheck(ins.contains("PID: 21141") && ins.contains("Original parent: 21140") && ins.contains("fork() return value: 0") &&
+                ins.contains("Reaped"), "syscall lab: inspector shows PID, creator, fork() = 0 and the reaped state");
+        shot(this, "syscall_task4_parent_child");
+        // manual mode: choose the child first, then a new branch after Previous
+        sl->setPolicy(syslab::Policy::Manual);
+        stCheck(sl->execute(21140).isEmpty(), "syscall lab manual: parent executes fork()");
+        for (int i = 0; i < 4; ++i) sl->execute(21141);
+        QString tm = sl->terminalText();
+        stCheck(tm.contains("This is the Child Process") && !tm.contains("This is the Parent Process"), "syscall lab manual: the child prints first");
+        stCheck(!sl->execute(99999).isEmpty(), "syscall lab manual: a non-existent process is refused");
+        int len = sl->lab()->length();
+        bar->prev(); bar->prev();
+        stCheck(sl->execute(21140).isEmpty() && sl->lab()->length() == len - 1, "syscall lab manual: a choice after Previous starts a new branch");
+        sl->setPolicy(syslab::Policy::ParentFirst);
+        // invalid source never crashes; fixing it recovers
+        int w0 = ui::warningCount();
+        sl->setSource("int main() {\n    foo();\n}\n", "bad");
+        stCheck(!sl->compileError().isEmpty() && sl->compileError().contains("line 2") && bar->length() == 0 && ui::warningCount() == w0,
+                "syscall lab: invalid source is rejected with a line number (no crash, no modal)");
+        sl->setSource("int main() {\n    while (1) { fork(); }\n}\n", "bomb");
+        stCheck(sl->lab() && sl->lab()->state().halted && sl->lab()->state().stats.created == 64, "syscall lab: a fork bomb stops at the 64-process limit");
+        // zombie + simulated ps, orphan re-parenting, exec image
+        sl->loadSample("task9");
+        bool zombie = false;
+        for (int k = 0; k <= bar->length() && !zombie; ++k) {
+            bar->setPosition(k);
+            const syslab::Proc* c = sl->shown().find(21952);
+            if (c && c->state == syslab::PState::Zombie && sl->shown().find(21951)->state == syslab::PState::Sleeping) zombie = true;
+        }
+        QString ps = sl->runShell("ps");
+        stCheck(zombie && ps.contains("<defunct>") && ps.contains(" Z "), "syscall lab Task 9: the zombie shows state Z in the simulated ps");
+        sl->selectProcess(21952);
+        shot(this, "syscall_task9_zombie");
+        sl->runToEnd();
+        stCheck(sl->terminalText().contains("Parent collected child process.") && sl->shown().timeMs >= 30000, "syscall lab Task 9: parent reaps after 30 simulated s");
+        sl->loadSample("task8");
+        sl->runToEnd();
+        const syslab::Proc* orphan = sl->shown().find(21800);
+        stCheck(orphan && orphan->ppid == 1410 && orphan->origPpid == 21799 && sl->terminalText().contains("New PPID = 1410"),
+                "syscall lab Task 8: orphan re-parented to the subreaper 1410");
+        for (int k = 0; k <= bar->length(); ++k) {
+            bar->setPosition(k);
+            const syslab::Proc* c = sl->shown().find(21800);
+            if (c && c->ppid == 1410 && sl->shown().find(21799) && sl->shown().find(21799)->state != syslab::PState::Running) break;
+        }
+        sl->selectProcess(21800);
+        shot(this, "syscall_task8_orphan");
+        sl->loadSample("task10");
+        bool lsImage = false;
+        for (int k = 0; k <= bar->length() && !lsImage; ++k) {
+            bar->setPosition(k);
+            const syslab::Proc* c = sl->shown().find(22011);
+            if (c && c->image && c->image->name == "/bin/ls") {
+                lsImage = true;
+                sl->selectProcess(22011);
+                lsImage = sl->inspectorText().contains("Program image: /bin/ls") && sl->inspectorText().contains("PID: 22011");
+            }
+        }
+        stCheck(lsImage, "syscall lab Task 10: exec keeps PID 22011 and the inspector shows the /bin/ls image");
+        shot(this, "syscall_task10_exec");
+        sl->runToEnd();
+        stCheck(!sl->terminalText().contains("This line will not print") && sl->terminalText().contains("total "), "syscall lab Task 10: code after a successful exec never runs");
+        sl->loadSample("task5");
+        bar->setPosition(bar->length() / 2);
+        shot(this, "syscall_task5_wait");
+        sl->loadSample("short-circuit");
+        sl->runToEnd();
+        stCheck(sl->statistic("Total processes created") == "5" && sl->treeView()->nodeCount() >= 5, "syscall lab: fork() && fork() || fork() makes 5 processes");
+        shot(this, "syscall_short_circuit");
+        // hiding the sub-tab pauses playback and keeps the state
+        sl->loadSample("task6a");
+        bar->setIntervalMs(60);
+        bar->run();
+        waitFor([&] { return bar->position() >= 3; }, 3000);
+        modules_->setVisible("processes.syscalls", false);
+        int kept = bar->position();
+        QApplication::processEvents();
+        bool paused = !bar->playing() && bar->position() == kept;
+        modules_->setVisible("processes.syscalls", true);
+        stCheck(paused && sl->currentSample() == "task6a" && sl->shownPosition() == kept, "syscall lab: hiding pauses playback and keeps the state");
+        modules_->showAll();
+        if (NativeRunner::available()) {
+            bool ok = sl->startLiveDemo("fork") && waitFor([&] { return !sl->liveRunning(); }, 10000);
+            stCheck(ok && sl->liveExitCode() == 0, "syscall lab live demo: real fork/wait on application-owned children, all reaped");
+        }
+        sl->loadSample("task1");
+    }
+
     // ---- Phase 3: Processes > System Monitor (live, sampled on a worker thread)
     {
         SystemMonitorPage* sm = sysmon_;
@@ -1454,7 +1589,7 @@ int MainWindow::runSelfTest() {
                                 {dead_, -1, "Deadlock"}, {sync_, -1, "Synchronization"}, {threads_, -1, "Threads"}, {ipc_, -1, "IPC"},
                                 {io_, -1, "I/O"}, {disk_, -1, "Disk"},
                                 {memArea_->heapLab(), -1, "Memory > Heap Laboratory"}, {sysmon_, -1, "Processes > System Monitor"},
-                                {jobs_, -1, "Processes > Job Control"},
+                                {jobs_, -1, "Processes > Job Control"}, {syscalls_, -1, "Processes > System Call Laboratory"},
                                 {storage_->explorer(), -1, "Storage > File Explorer"}, {storage_->access(), -1, "Storage > Access Control"},
                                 {storage_->blocks(), -1, "Storage > Block Allocation"}, {storage_->recovery(), -1, "Storage > Recovery Lab"}};
         for (const T& t : pages) {
@@ -1614,10 +1749,10 @@ int MainWindow::runSelfTest() {
     QString t = opened ? QString::fromUtf8(tf.readAll()) : QString(), c = opened ? QString::fromUtf8(cf.readAll()) : QString();
     bool allTxt = true, allCsv = true;
     for (const char* sec : {"=== Processes", "=== Scheduling result", "=== Algorithm comparison", "=== Integrated run",
-                            "=== Memory", "=== Deadlock", "=== Synchronization", "=== Disk scheduling", "=== Process lifecycle", "=== I/O management", "=== Advanced memory", "=== IPC", "=== Threading models", "=== Storage and files", "=== Event log"}) allTxt = allTxt && t.contains(sec);
+                            "=== Memory", "=== Deadlock", "=== Synchronization", "=== Disk scheduling", "=== Process lifecycle", "=== I/O management", "=== Advanced memory", "=== IPC", "=== Threading models", "=== System call laboratory", "=== Storage and files", "=== Event log"}) allTxt = allTxt && t.contains(sec);
     for (const char* sec : {"## Processes", "## Scheduling result", "## Algorithm comparison", "## Integrated run",
                             "## Memory summary", "## Memory frame table", "## Deadlock state", "## Deadlock result",
-                            "## Synchronization", "## Synchronization comparison", "## Synchronization POSIX demo", "## Disk scheduling", "## Disk trace", "## Process lifecycle", "## I/O management", "## Memory allocation", "## Address translation", "## Demand paging", "## IPC", "## Threading models", "## Storage and files",
+                            "## Synchronization", "## Synchronization comparison", "## Synchronization POSIX demo", "## Disk scheduling", "## Disk trace", "## Process lifecycle", "## I/O management", "## Memory allocation", "## Address translation", "## Demand paging", "## IPC", "## Threading models", "## System call laboratory", "## Storage and files",
                             "## Event log"}) allCsv = allCsv && c.contains(sec);
     stCheck(opened && allTxt, "report .txt has all sections");
     stCheck(opened && allCsv, "report .csv has all sections");
@@ -1650,7 +1785,7 @@ int MainWindow::runWorkspaceSelfTest() {
     // registry: every parent tab and every child view of the sub-tab areas is registered
     int navigable = tabs_->count();
     for (QTabWidget* a : std::initializer_list<QTabWidget*>{schedArea_, procArea_, memArea_, storage_}) navigable += a->count();
-    stCheck(ids.size() == navigable && ids.size() == 28, QString("modules: %1 registered entries = %2 navigable tabs").arg(ids.size()).arg(navigable));
+    stCheck(ids.size() == navigable && ids.size() == 29, QString("modules: %1 registered entries = %2 navigable tabs").arg(ids.size()).arg(navigable));
     stCheck(M->workspace().topLevel().size() == (size_t)tabs_->count(), "modules: one entry per main tab");
     for (const char* id : {"scheduling.realtime", "processes.monitor", "memory.heap", "storage.recovery", "io", "disk"})
         stCheck(M->page(id) != nullptr, QString("modules: stable id %1").arg(id));

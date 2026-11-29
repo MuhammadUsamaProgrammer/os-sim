@@ -20,6 +20,7 @@
 #pragma once
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -259,6 +260,8 @@ public:
     bool finished() const;                    // nothing left to do (or halted)
     bool systemPending() const;
     std::vector<int> runnable() const;        // program processes that may execute next
+    // Calls f(step, state) for step 0..length() in order (one linear replay; for timelines).
+    void replay(const std::function<void(int, const State&)>& f) const;
     // Keeps only the first n steps (a new command after stepping back starts a new branch).
     void truncate(int n);
 

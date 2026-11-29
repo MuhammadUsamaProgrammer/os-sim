@@ -1873,6 +1873,15 @@ State SysLab::stateAt(int step) const {
     return s;
 }
 
+void SysLab::replay(const std::function<void(int, const State&)>& f) const {
+    State s = checkpoints_[0];
+    f(0, s);
+    for (int i = 0; i < length(); ++i) {
+        apply(s, decisions_[i], nullptr);
+        f(i + 1, s);
+    }
+}
+
 void SysLab::truncate(int n) {
     n = std::clamp(n, 0, length());
     if (n == length()) return;

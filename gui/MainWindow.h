@@ -4,7 +4,7 @@
 
 class QTabWidget; class QPlainTextEdit; class QAction; class QToolButton; class QDockWidget; class PanelSplitter;
 class ModuleManager; class ModuleTree; class WorkspaceDialog; class QMenu; class SampleRegistry; struct SampleDef;
-class SchedulingTab; class MemoryTab; class DeadlockTab; class SyncTab; class DiskTab; class ProcessTab; class IoTab; class MemAdvArea; class IpcTab; class ThreadsTab; class StorageArea; class SystemMonitorPage; class JobControlPage; class RtSchedPage; class MlqPage;
+class SchedulingTab; class MemoryTab; class DeadlockTab; class SyncTab; class DiskTab; class ProcessTab; class IoTab; class MemAdvArea; class IpcTab; class ThreadsTab; class StorageArea; class SystemMonitorPage; class JobControlPage; class SyscallLabPage; class RtSchedPage; class MlqPage;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -72,6 +72,7 @@ private:
     QTabWidget* procArea_;          // Processes: Process Lifecycle, System Monitor, Job Control
     SystemMonitorPage* sysmon_;
     JobControlPage* jobs_;
+    SyscallLabPage* syscalls_;
     QTabWidget* schedArea_;         // Scheduling: CPU Scheduling, Multilevel Queues, Real-Time Scheduling
     RtSchedPage* rt_;
     MlqPage* mlq_;

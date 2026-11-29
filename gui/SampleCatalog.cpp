@@ -45,6 +45,8 @@
 #include "StorageTab.h"
 #include "SyncTab.h"
 #include "SysMonTab.h"
+#include "SyscallLabTab.h"
+#include "syslab.h"
 #include "ThreadsTab.h"
 #include "disk.h"
 #include "io_formats.h"
@@ -245,6 +247,23 @@ void MainWindow::registerSamples() {
                     .mode("Simulated shell").params(QString("%1 command(s)").arg(v[i].commands.size()))
                     .load([this, i] { return jobs_->loadScenario(i); }));
         }
+    }
+
+    // ---------------------------------------------------------------- Processes > System Call Laboratory
+    // Every Lab Journal 06 program and the labelled additional examples (core/syslab_samples.cpp).
+    for (const syslab::LabSample& s : syslab::labSamples()) {
+        QString id = q(s.id);
+        QString params = QString("./%1, %2").arg(q(s.programName), syslab::policyName(s.policy));
+        if (s.forkFail != syslab::ForkFail::None) params += ", simulated fork failure";
+        if (!s.shell.empty()) {
+            QStringList c;
+            for (const std::string& x : s.shell) c << q(x);
+            params += ", terminal: " + c.join("; ");
+        }
+        reg(B("processes.syscalls", id, q(s.title), q(s.description) + " Expected: " + q(s.expected)).cat(q(s.category))
+                .mode(s.journal ? "Simulation (virtual processes) - " + q(s.task) : "Simulation (virtual processes) - additional example")
+                .params(params).level(s.journal ? "Beginner" : s.category == "Advanced Fork Scenarios" ? "Advanced" : "Intermediate")
+                .load([this, id] { return syscalls_->loadSample(id); }));
     }
 
     // ---------------------------------------------------------------- Memory > Page replacement

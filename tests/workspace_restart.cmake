@@ -31,7 +31,7 @@ expect("${out}" "refused storage.recovery=0")
 # 2. restart: the workspace comes back, including child choices of the hidden parent
 run(0 out --workspace-report)
 expect("${out}" "[ ] Heap Laboratory")
-expect("${out}" "[ ] Processes (2/3 shown)")
+expect("${out}" "[ ] Processes (3/4 shown)")
 expect("${out}" "[x] Process Lifecycle (parent hidden)")
 expect("${out}" "[ ] System Monitor")
 expect("${out}" "[x] Storage & Files (1/4 shown)")
