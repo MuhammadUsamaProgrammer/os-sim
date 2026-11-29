@@ -466,6 +466,29 @@ Status: done. Baseline before the change (commit f1adcfb): 0 warnings, ctest 21/
   pause / resume / prev / mode reset, speed independence, no duplicated objects, module hiding, samples);
   ASan/UBSan build: self-test exit 0, no reports; `--layout-report 1366x768,1024x768,910x480`: 0 problems.
 
+## IPC simplified (animated communication)
+- Changed: the IPC page has only:
+  - the mechanism (Shared Memory / Message Passing / Pipes);
+  - the subtype (Indirect / Direct, Unnamed / Named FIFO), shown only for those two mechanisms;
+  - the message (default HELLO, 1-24 UTF-8 bytes);
+  - Load Sample (six samples), Compare Mechanisms and Live Linux Demo (opens the bottom page);
+  - Run / Pause-Resume / Prev / Next / Reset / speed.
+- Removed from the GUI: segment size, queue and pipe capacity, the direct / named checkboxes, process / operation /
+  peer selection, offset, length, non-blocking, the preset combo, the operation editor and the state table.
+- New pure module `core/ipcanim.*`:
+  - `ipcScenario()` builds the whole operation sequence, with sizes chosen per scenario;
+  - `ipcFrames()` derives packets, states, data sent / received and explanations from consecutive engine snapshots;
+  - `ipcCompare()` gives model counts.
+- New `IpcCommView`: Process A on the left, Process B on the right. In the centre: a segment of byte cells with
+  attach links, store / load and same bytes at different addresses; or the kernel FIFO queue; or the pipe tube with
+  write and read ends. Blocked processes show an orange ring; resumed ones a green ring.
+- `core/ipc.*` and `test_ipc` are unchanged. The Live Linux demos are unchanged. The IPC samples went from 8 to 6
+  (165 samples in total).
+- Run: `./build/gui/ossim` -> IPC -> choose a mechanism -> Run; tests `./build/tests/test_ipcanim`.
+- Tests (clean build `rm -rf build`): 0 warnings; ctest 29/29 (new `test_ipcanim: 33 checks, 0 failures`; `test_ipc: 52
+  checks, 0 failures`); `--selftest` exit 0 (695 PASS, 36 IPC checks including the four live demos); ASan/UBSan
+  build: self-test exit 0, no reports; `--layout-report 1366x768,1024x768,910x480`: 0 problems.
+
 ## Definition of done
 - [x] Clean build with zero warnings, all tests green.
 - [x] Every number of the project spec Section 6 is asserted in a test and passes.
@@ -483,6 +506,7 @@ Status: done. Baseline before the change (commit f1adcfb): 0 warnings, ctest 21/
 - [x] System Call Laboratory: exactly six animated simulations; `test_syslab`, self-test "syscall lab", layout report pass.
 - [x] Storage & Files simplified: four visual pages; `test_fsanim`, `test_vfs`, self-test Storage section, layout report pass.
 - [x] I/O Management simplified: three animated modes, three samples, Compare Modes; `test_io`, `test_ioanim`, self-test I/O section, layout report pass.
+- [x] IPC simplified: three animated mechanisms with subtypes, six samples, Compare Mechanisms, live demos kept; `test_ipc`, `test_ipcanim`, self-test IPC section, layout report pass.
 
 ## Still to do by the student
 - Take the screenshots listed in `docs/screenshots/README.md`.

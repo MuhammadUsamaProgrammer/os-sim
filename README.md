@@ -31,7 +31,7 @@ readers-writers and dining-philosophers problems (details: `docs/PHASE3_MODULES.
   utilisation. *Compare all* runs the eight algorithms on the same input, with a table (best values
   in bold green) and a bar chart.
 - **Load Sample (every module):** a prominent accent **Load Sample** button at the top of every
-  module's configuration panel opens that module's built-in samples (167 in total, grouped into
+  module's configuration panel opens that module's built-in samples (165 in total, grouped into
   categories, each with a description, mode and parameters). Loading fills the inputs only; the
   *Browse samples* dialog also offers **Load && Run**. The same catalogue is in
   `File > Load Built-in Sample`; `File > Open File...` imports your own files.
@@ -63,7 +63,9 @@ readers-writers and dining-philosophers problems (details: `docs/PHASE3_MODULES.
     manual validated transitions; the automatic mode reuses the Scheduling tab's dispatcher.
   - **Threads:** Many-to-One / One-to-One / Many-to-Many mapping of user threads onto kernel contexts and cores,
     blocking and joins, model comparison, concurrency vs parallelism.
-  - **IPC:** shared memory, direct / indirect message passing (bounded, blocking / non-blocking), pipes (byte stream, EOF).
+  - **IPC:** shared memory, direct / indirect message passing and unnamed / named pipes. Choose the mechanism, type a
+    message and press Run: the segment, kernel queue or pipe is animated with moving packets, blocking and resuming.
+    Six samples, Compare Mechanisms, and the optional Live Linux demo page.
   - **I/O:** polling vs interrupt-driven I/O vs DMA on one workload. Pick a mode and the number of data units, press
     Run, and watch data packets D1..Dn, status checks, IRQ pulses and DMA transfers move between CPU, controllers, bus
     and RAM. Three samples (Basic, Slow Device, Bulk) and Compare Modes (table, chart, assumptions).
@@ -252,7 +254,8 @@ Each tab has the same layout: configuration and presets on the left, the visuali
 on the right, the playback bar and pages (log, timeline, comparison, Live Linux demo) at the bottom. Choose a preset,
 press **Run** (or **Next** step by step, **Prev** to go back), change inputs to rebuild. Live demos: open the
 *Live Linux demo* page, pick a demo and press **Start live demo** (Stop cancels it safely). A recommended viva
-demonstration order is in `docs/PHASE2_MODULES.md`. The **I/O** tab is simpler: choose Polling / Interrupt / DMA and
+demonstration order is in `docs/PHASE2_MODULES.md`. The **IPC** tab works the same way: choose Shared Memory / Message Passing / Pipes (and Direct / Indirect or
+Unnamed / Named FIFO), type a message and press **Run**. The **I/O** tab is simpler too: choose Polling / Interrupt / DMA and
 the number of data units, press **Run** and watch the packets; **Compare Modes** shows the three side by side.
 
 ### Modules menu (workspace customisation)

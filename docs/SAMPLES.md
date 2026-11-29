@@ -3,7 +3,7 @@
 Every module and sub-module of OS-Sim has a prominent **Load Sample** button at the top of its
 configuration panel. It opens the samples of *that* module only, grouped into categories. Loading a
 sample fills the inputs (and clears old results); it never starts the simulation unless you choose
-**Load && Run** in the *Browse samples* dialog. 167 samples in 25 modules (Processes > System Call Laboratory and Storage & Files > File Recovery use their own buttons - six simulations and three scenarios - as the selector, so those two pages have no extra Load Sample button).
+**Load && Run** in the *Browse samples* dialog. 165 samples in 25 modules (Processes > System Call Laboratory and Storage & Files > File Recovery use their own buttons - six simulations and three scenarios - as the selector, so those two pages have no extra Load Sample button).
 
 ## Load Sample vs Load File
 
@@ -269,18 +269,15 @@ Threads [threads] - 6 sample(s)
     - Blocking call, Many-to-One  (Many-to-One)
     - Blocking call, One-to-One  (One-to-One)
     - Create and join (main joins B, B joins A)  (One-to-One)
-IPC [ipc] - 8 sample(s)
-  Shared memory
-    - Shared memory: server writes HELLO, client reads it  (Shared memory)
-    - Shared memory errors: bad offset, read-only, removal  (Shared memory)
-  Message passing
-    - Mailbox, capacity 2, two messages (FIFO)  (Message passing (indirect, mailbox))
-    - Receiver blocks on an empty mailbox  (Message passing (indirect, mailbox))
-    - Direct communication, capacity 1: sender blocks  (Message passing (direct))
-  Pipe
-    - Anonymous pipe: short string, then EOF  (Pipe (anonymous))
-    - Pipe full: the writer blocks (modelled capacity 8)  (Pipe (anonymous))
-    - Empty pipe with an open writer: read blocks, it is not EOF  (Pipe (anonymous))
+IPC [ipc] - 6 sample(s)
+  Basic Examples
+    - Basic Shared Memory  (Shared memory)
+    - Direct Message Passing  (Message passing (direct))
+    - Indirect Message Passing  (Message passing (indirect, mailbox))
+    - Unnamed Pipe Communication  (Pipe (unnamed))
+    - Named Pipe Communication  (Pipe (named FIFO))
+  Special Cases
+    - Blocking and Resuming  (Message passing or pipe (selected))
 I/O [io] - 3 sample(s)
   Basic Examples
     - Basic Data Transfer  (Polling / Interrupt / DMA)

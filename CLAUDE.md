@@ -553,6 +553,17 @@ combo, no pseudocode panel); every packet comes from `ioFrames()` (DMA data neve
 no IRQ / DMA); Pause freezes the in-tick motion via `PlaybackBar::playingChanged`; the speed never changes results.
 Tests: `test_ioanim`, self-test I/O section.
 
+## 20. IPC simplified (implemented)
+
+Documentation: `docs/PHASE2_MODULES.md` (M3, "The simplified page"). Files: `core/ipcanim.*` (pure: `ipcScenario()` builds
+the operation sequence, `ipcFrames()` derives the animation from engine snapshots, `ipcCompare()`), `gui/IpcTab.*`,
+`gui/IpcViews.*` (`IpcCommView`), `tests/test_ipcanim.cpp`. Rules: keep `core/ipc.*` and `test_ipc` unchanged (engine);
+the page offers only the mechanism (Shared Memory / Message Passing / Pipes), the subtype (Indirect / Direct, Unnamed /
+Named FIFO, shown only for those two), the message (1-24 bytes, default HELLO), Load Sample (exactly six samples),
+Compare Mechanisms, Live Linux Demo (bottom page, NativeRunner) and Run / Pause-Resume / Prev / Next / Reset / speed (Stop
+hidden); no size, capacity, offset, length, peer, non-blocking or operation controls; every packet comes from
+`ipcFrames()`; the comparison shows model counts, never invented times. Tests: `test_ipcanim`, self-test IPC section.
+
 ## 8. Definition of done
 
 - [ ] `rm -rf build && mkdir build && cd build && cmake .. && make -j2 && ctest --output-on-failure` passes with **zero warnings** (`-Wall -Wextra`) and all tests green.
@@ -578,6 +589,8 @@ Tests: `test_ioanim`, self-test I/O section.
       section passes, `--layout-report` shows 0 problems, `docs/STORAGE.md` is accurate.
 - [ ] I/O Management: three modes animated from the engine, three samples, Compare Modes; `test_io`, `test_ioanim` and
       the self-test I/O section pass, `--layout-report` shows 0 problems.
+- [ ] IPC: three mechanisms (+ subtypes) animated from the engine, six samples, Compare Mechanisms, Live Linux demos;
+      `test_ipc`, `test_ipcanim` and the self-test IPC section pass, `--layout-report` shows 0 problems.
 
 ---
 

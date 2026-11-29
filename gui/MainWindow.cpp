@@ -38,6 +38,7 @@
 #include "IoViews.h"
 #include "MemAdvTab.h"
 #include "IpcTab.h"
+#include "IpcViews.h"
 #include "ThreadsTab.h"
 #include "StorageTab.h"
 #include "HeapLab.h"
@@ -1217,41 +1218,147 @@ int MainWindow::runSelfTest() {
     showMemoryTab();
     stCheck(mem_->isVisible(), "memory: page-replacement sub-tab still available");
 
-    // ---- Phase 2, M3: IPC
+    // ---- Phase 2, M3: IPC (simplified, animated page)
     showTab(ipc_);
-    stCheck(ipc_->loadPreset(0) && ipc_->sim()->trace().size() == 9, "ipc: shared-memory preset loaded (8 operations)");
+    {   // own scope: the I/O section uses the same local names
+    stCheck(ipc_->loadSample(0) && ipc_->mechanism() == IpcMode::SharedMemory && ipc_->sim()->trace().size() == 9,
+            "ipc: Basic Shared Memory sample (create, 2 attach, write, read, 2 detach, remove)");
     {
-        std::string read;
-        for (const IpcSnapshot& s : ipc_->sim()->trace()) if (!s.procs[1].lastData.empty()) read = s.procs[1].lastData;
-        stCheck(read == "HELLO" && !ipc_->sim()->trace().back().shmExists, "ipc: client reads HELLO, segment removed at the end");
+        const IpcSim* sim = ipc_->sim();
+        unsigned long long a0 = 0, a1 = 0;
+        for (const IpcSnapshot& s : sim->trace()) {
+            if (s.procs[0].attached) a0 = s.procs[0].attachAddr;
+            if (s.procs[1].attached) a1 = s.procs[1].attachAddr;
+        }
+        stCheck(ipc_->frames().back().received == "HELLO" && !sim->trace().back().shmExists && a0 && a1 && a0 != a1,
+                "ipc shared memory: B reads HELLO from the same bytes at a different address; segment removed");
     }
-    for (int i = 0; i < 5; ++i) ipc_->playback()->next();
+    // Run plays the whole sequence; animation speed does not change the result
+    ipc_->playback()->setIntervalMs(60);
+    ipc_->playback()->run();
+    stCheck(waitFor([&] { return ipc_->playback()->position() == ipc_->playback()->length(); }, 6000) &&
+            ipc_->inspectorText().contains("Completed successfully") && ipc_->statusText().contains("completed successfully"),
+            "ipc: Run plays the complete communication to 'Completed successfully'");
+    waitFor([&] { return !ipc_->view()->animating(); }, 1000);
+    // the write step animates the memory store
+    ipc_->playback()->setIntervalMs(900);
+    ipc_->playback()->setPosition(3);
+    ipc_->playback()->next();
+    waitFor([] { return false; }, 120);
+    stCheck(ipc_->view()->animating() && ipc_->frames()[4].kind == IpcStepKind::Write && ipc_->inspectorText().contains("Writing"),
+            "ipc shared memory: the write step animates (Process A Writing)");
     shot(this, "ipc_shared_memory");
-    stCheck(ipc_->loadPreset(2), "ipc: mailbox preset");
+    // Pause freezes logical progress and motion; Resume continues
+    ipc_->playback()->setPosition(0);
+    ipc_->playback()->run();
+    waitFor([&] { return ipc_->view()->animating(); }, 2000);
+    ipc_->playback()->pause();
+    double ph = ipc_->view()->phase();
+    int at = ipc_->playback()->position();
+    waitFor([] { return false; }, 200);
+    stCheck(ipc_->view()->frozen() && ipc_->view()->phase() == ph && ipc_->playback()->position() == at, "ipc: Pause freezes the step and the motion");
+    ipc_->playback()->togglePause();
+    stCheck(!ipc_->view()->frozen() && ipc_->playback()->playing(), "ipc: Resume continues");
+    ipc_->playback()->pause();
+    // Previous restores the snapshot (buffer, states, data)
+    ipc_->playback()->setPosition(5);
+    QString snap = ipc_->inspectorText() + ipc_->explanationText();
+    ipc_->playback()->next();
+    ipc_->playback()->prev();
+    stCheck(ipc_->playback()->position() == 5 && ipc_->inspectorText() + ipc_->explanationText() == snap && !ipc_->view()->animating(),
+            "ipc: Previous restores the earlier snapshot");
+    // message passing: direct and indirect, FIFO, data received == data sent
+    ipc_->playback()->setIntervalMs(900);
+    ipc_->playback()->next();
+    ipc_->setMechanism(IpcMode::MessagePassing);
+    stCheck(ipc_->playback()->position() == 0 && !ipc_->view()->animating() && ipc_->view()->movingPackets() == 0,
+            "ipc: changing the mechanism resets the simulation (no stale animation)");
+    stCheck(ipc_->loadSample(2) && ipc_->scenario().messages.size() == 3 && ipc_->frames().back().received == "HELLO FROM A" &&
+            !ipc_->sim()->config().direct, "ipc indirect: three messages through the mailbox, received in FIFO order");
     {
-        int failed = 0;
-        for (const IpcSnapshot& s : ipc_->sim()->trace()) failed += s.failed;
-        stCheck(failed == 2, "ipc: non-blocking send on full and receive on empty fail (2)");
+        bool tail = true;
+        for (size_t i = 1; i < ipc_->frames().size(); ++i)
+            for (const IpcPacket& pk : ipc_->frames()[i].packets)
+                if (pk.from == 0) tail = tail && pk.slot == (int)ipc_->sim()->trace()[i].queue.size() - 1;
+        stCheck(tail, "ipc indirect: each send lands at the tail of the queue shown in the view");
     }
-    stCheck(ipc_->loadPreset(3) && ipc_->sim()->trace().back().wake, "ipc: blocked receiver wakes on send");
-    stCheck(ipc_->loadPreset(5), "ipc: pipe preset");
-    stCheck(ipc_->sim()->trace().back().event.find("END OF FILE") != std::string::npos, "ipc: pipe reaches EOF");
-    ipc_->playback()->setPosition(4);
-    shot(this, "ipc_pipe");
-    {   // manual operation after stepping back = new branch
-        ipc_->loadPreset(2);
-        ipc_->playback()->setPosition(1);
-        IpcOp r;
-        r.kind = IpcOpKind::Receive;
-        r.proc = 1;
-        stCheck(ipc_->applyOp(r) == "" && ipc_->sim()->trace().back().procs[1].lastData == "first" && ipc_->playback()->length() == 2,
-                "ipc: receive after Prev starts a new branch");
-        IpcOp bad;
-        bad.kind = IpcOpKind::Send;
-        bad.proc = 0;
-        stCheck(ipc_->applyOp(bad) != "", "ipc: empty message refused");
+    stCheck(ipc_->loadSample(1) && ipc_->sim()->config().direct && ipc_->frames().back().received == "HELLO",
+            "ipc direct: Process A names Process B, B receives HELLO");
+    ipc_->playback()->setPosition(0);
+    ipc_->playback()->next();
+    waitFor([] { return false; }, 350);
+    stCheck(ipc_->view()->movingPackets() == 1, "ipc direct: the message packet moves into the kernel queue");
+    shot(this, "ipc_message");
+    // pipes: unnamed and named, byte stream, EOF
+    stCheck(ipc_->loadSample(3) && !ipc_->sim()->config().namedPipe && ipc_->frames().back().kind == IpcStepKind::Eof &&
+            ipc_->frames().back().received == "HELLO", "ipc unnamed pipe: HELLO in 4-byte pieces, then end of file");
+    stCheck(ipc_->loadSample(4) && ipc_->sim()->config().namedPipe && ipc_->frames().back().complete, "ipc named pipe (FIFO) completes");
+    {
+        bool match = true;
+        for (size_t i = 0; i < ipc_->frames().size(); ++i)
+            match = match && (int)ipc_->sim()->trace()[i].pipeBuf.size() <= ipc_->sim()->config().pipeCapacity;
+        stCheck(match, "ipc pipe: buffer contents stay within the pipe capacity");
     }
-    for (int p = 0; p < 8; ++p) stCheck(ipc_->loadPreset(p), QString("ipc preset %1").arg(p + 1));
+    // blocking and resuming adapts to the selected mechanism (pipe now)
+    stCheck(ipc_->loadSample(5) && ipc_->mechanism() == IpcMode::Pipe && ipc_->scenario().blocking, "ipc blocking sample keeps the pipe mechanism");
+    {
+        int blockedAt = -1;
+        bool resumed = false;
+        for (const IpcFrame& f : ipc_->frames()) {
+            if (blockedAt < 0 && f.kind == IpcStepKind::Block) blockedAt = f.step;
+            resumed = resumed || f.wake;
+        }
+        stCheck(blockedAt > 0 && resumed && ipc_->frames().back().complete, "ipc blocking pipe: a process blocks and resumes, then completes");
+        ipc_->playback()->setPosition(blockedAt);
+        stCheck(ipc_->inspectorText().contains("Blocked") && ipc_->statusText().contains("blocked"), "ipc: the Blocked state is shown");
+        shot(this, "ipc_blocking");
+    }
+    ipc_->setMechanism(IpcMode::MessagePassing);
+    stCheck(ipc_->scenario().blocking && ipc_->sim()->config().queueCapacity == 1 && ipc_->frames().back().complete,
+            "ipc blocking adapts to message passing (capacity 1)");
+    ipc_->setMechanism(IpcMode::SharedMemory);
+    stCheck(!ipc_->scenario().blocking && ipc_->frames().back().complete, "ipc blocking: shared memory falls back to the basic run");
+    // the message input: changing it resets, bad input warns
+    int warns = ui::warningCount();
+    stCheck(!ipc_->setMessage("") && ui::warningCount() == warns + 1 && ipc_->frames().back().received == "HELLO FROM A",
+            "ipc: an empty message shows a warning and keeps the previous message");
+    stCheck(ipc_->setMessage("OS LAB") && ipc_->frames().back().received == "OS LAB" && ipc_->playback()->position() == 0,
+            "ipc: a new message rebuilds the simulation");
+    // comparison from the engine
+    ipc_->compareMechanisms();
+    stCheck(ipc_->comparison().size() == 3 && ipc_->comparison()[0].kernelCopyBytes == 0 && ipc_->comparison()[1].kernelCopyBytes == 10 && ipc_->comparison()[2].kernelCopyBytes == 12 &&
+            ipc_->comparison()[2].delivered, "ipc: Compare Mechanisms (no kernel copy for shared memory; messages copy 2 x 5 word bytes, the pipe 2 x 6 bytes)");
+    shot(this, "ipc_compare");
+    // repeated runs never add objects or timers
+    int objs = ipc_->findChildren<QObject*>().size();
+    for (int i = 0; i < 4; ++i) { ipc_->rebuild(); ipc_->playback()->next(); ipc_->playback()->setPosition(0); }
+    stCheck(ipc_->findChildren<QObject*>().size() == objs, "ipc: repeated runs do not duplicate animation objects or timers");
+    // hiding the module pauses playback and keeps its state
+    ipc_->playback()->setIntervalMs(600);
+    ipc_->playback()->run();
+    modules_->setVisible("ipc", false);
+    int keep = ipc_->playback()->position();
+    stCheck(!ipc_->playback()->playing(), "ipc: hiding the module pauses playback");
+    modules_->setVisible("ipc", true);
+    showTab(ipc_);
+    stCheck(ipc_->playback()->position() == keep && !ipc_->playback()->playing(), "ipc: restored module keeps its state, no auto-resume");
+    for (int p = 0; p < 6; ++p) stCheck(ipc_->loadSample(p) && ipc_->frames().back().complete, QString("ipc sample %1 completes").arg(p + 1));
+    // packets in mid-flight (OSSIM_SHOTS only): grabbed halfway through a step
+    if (!qEnvironmentVariable("OSSIM_SHOTS").isEmpty()) {
+        const std::pair<int, int> mids[5] = {{0, 4}, {0, 5}, {2, 2}, {3, 3}, {5, 4}};   // (sample, step)
+        for (auto [smp, step] : mids) {
+            ipc_->loadSample(smp);
+            ipc_->playback()->setIntervalMs(1500);
+            ipc_->playback()->setPosition(step - 1);
+            ipc_->playback()->next();
+            waitFor([&] { return ipc_->view()->phase() >= 0.5; }, 2000);
+            ipc_->playback()->pause();
+            grab().save(qEnvironmentVariable("OSSIM_SHOTS") + QString("/ipc_moving_%1_%2.png").arg(smp).arg(step));
+            waitFor([&] { return !ipc_->view()->animating(); }, 2000);
+        }
+        ipc_->loadSample(0);
+    }
+    }
     if (NativeRunner::available()) {
         for (const char* d : {"shm", "msg", "pipe", "fifo"}) {
             bool ok = ipc_->startDemo(d) && waitFor([&] { return !ipc_->demoRunning(); }, 10000) && ipc_->demoExitCode() == 0;
@@ -1796,7 +1903,8 @@ int MainWindow::runSelfTest() {
         for (int i = 0; i < 4; ++i) { proc_->loadPreset(i); auditNow(QString("Processes preset %1").arg(i)); }
         proc_->setManual(true); auditNow("Processes manual"); proc_->setManual(false);
         showTab(ipc_);
-        for (int i = 0; i < 8; ++i) { ipc_->loadPreset(i); auditNow(QString("IPC preset %1").arg(i)); }
+        for (int i = 0; i < 6; ++i) { ipc_->loadSample(i); auditNow(QString("IPC sample %1").arg(i)); }
+        ipc_->setMechanism(IpcMode::SharedMemory); auditNow("IPC shared memory (no subtype row)");
         showTab(io_);
         for (int i = 0; i < 3; ++i) {
             io_->loadSample(i);

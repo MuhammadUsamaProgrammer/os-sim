@@ -23,7 +23,7 @@ Start the app with `cd build && ./gui/ossim` and maximise the window.
 | 16 | `16_io_compare.png` | I/O tab, Basic Data Transfer sample, DMA mode: press Next 4 times (D1 travels straight to RAM), then press **Compare Modes** (aligned lanes + table + chart). |
 | 17 | `17_memory_allocation.png` | Memory > Allocation & Fragmentation, textbook preset, step 4: P4 fails with First / Worst Fit. |
 | 18 | `18_memory_paging.png` | Memory > Paging & Address Translation, reference preset, last step: 2500 -> 5572. |
-| 19 | `19_ipc_pipe.png` | IPC tab, preset *Anonymous pipe*, step 4 (partial read, bytes left in the pipe). |
+| 19 | `19_ipc_pipe.png` | IPC tab, sample *Blocking and Resuming* with **Pipes** selected: press Next 3 times (Process B blocked on the empty pipe), then Next once more (bytes flow into the pipe). |
 | 20 | `20_threads_models.png` | Threads tab, Many-to-Many preset at tick 3, then the *Compare the three models* page. |
 
 Shortcut: the self-test can save window images automatically (without window frames):

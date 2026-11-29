@@ -175,7 +175,7 @@ and P2 at t=8.
 
 ---
 
-## M3 Inter-Process Communication (`core/ipc.*`, `gui/IpcTab.*`, `tests/test_ipc.cpp`)
+## M3 Inter-Process Communication (`core/ipc.*`, `core/ipcanim.*`, `gui/IpcTab.*`, `gui/IpcViews.*`, `tests/test_ipc.cpp`, `tests/test_ipcanim.cpp`)
 
 **Concept.** Shared memory, message passing (direct and indirect, bounded FIFO, blocking and
 non-blocking) and pipes (byte stream, EOF). Synchronization algorithms are not repeated here: the
@@ -205,7 +205,7 @@ capacity (not the real Linux capacity) and carries a byte stream with no message
 - A write to a full pipe writes what fits, then blocks.
 - A write with no reader fails with EPIPE.
 
-**Presets.**
+**Presets** (`ipcPresets()`, kept in the core for `test_ipc`; the page uses the six samples below).
 - shared memory: HELLO
 - shared memory: error cases
 - mailbox with capacity 2 and two messages
@@ -224,8 +224,13 @@ capacity (not the real Linux capacity) and carries a byte stream with no message
 - **FIFO:** `mkfifo` in a private `mkdtemp` directory, a separately exec'ed writer, then everything
   is removed.
 
-**Comparison panel.** A qualitative table: data path, message boundaries, coordination and typical
-use. It makes no performance claims.
+**Comparison panel (Compare Mechanisms).** The same message in the basic scenario of each mechanism.
+- Six conceptual rows: method, data copying, kernel involvement, buffering, synchronization and blocking.
+- Model counts taken from the engine: events, bytes the kernel copies (into and out of the queue / pipe), bytes
+  accessed directly in shared memory, setup / cleanup events, and whether the data was delivered exactly.
+- For "HELLO": shared memory 0 kernel-copied bytes and 10 memory bytes (5 stored + 5 loaded); message passing and
+  pipe 10 kernel-copied bytes each.
+- These are model counts, not measured times. No mechanism is claimed to be universally faster.
 
 **Tests.**
 - **`test_ipc` (52 checks):** every preset; FIFO order; exact payloads; capacity never exceeded;
@@ -235,6 +240,61 @@ use. It makes no performance claims.
   bytes then EOF, and removal of every object.
 - **Manual check:** no shared-memory segment, message queue or FIFO was left behind after the
   runs (`ipcs`, `ls /tmp/ossim-fifo-*`).
+- **`test_ipcanim` (33 checks):** 6 messages x 3 mechanisms x 2 subtypes x basic / blocking all deliver exactly
+  what was sent. It also checks packet paths, queue / pipe / segment contents against the engine, block and wake-up,
+  EOF, the same bytes at different addresses, the comparison counts, validation and determinism.
+
+### The simplified page (what the student sees)
+
+Controls:
+- **Mechanism:** Shared Memory / Message Passing / Pipes.
+- **Type:** Indirect / Direct for message passing, Unnamed / Named FIFO for pipes. This row is shown only for those
+  two mechanisms.
+- **Message:** 1-24 bytes, default HELLO; the length is the UTF-8 byte count.
+- **Load Sample**, **Compare Mechanisms** and **Live Linux Demo...** (opens the bottom page).
+- The playback bar: Run, Pause / Resume, Prev, Next, Reset and speed (Stop is hidden).
+
+The segment size, queue and pipe capacities, offsets, lengths, peers, non-blocking flags and the operation editor are
+no longer controls. `ipcScenario()` (`core/ipcanim.*`) sets them from the scenario:
+
+| Scenario | Operations (built automatically) | Sizes |
+|---|---|---|
+| Shared memory | A creates, A attaches, B attaches, A writes at offset 0, B reads the same bytes, B and A detach, A removes | segment = bytes rounded up to 8 (at least 8) |
+| Message passing | one message per word; A sends every word, then B receives every word (direct: send names B, receive names A) | capacity = max(2, words) |
+| Pipe | A keeps the write end, B the read end; A writes, B reads 4 bytes, A closes its write end, B reads until EOF | 16 bytes (24 for longer messages) |
+| Blocking and resuming (messages / pipe) | B first receives / reads on the empty queue / pipe and blocks; it resumes when data arrives; A blocks on the full queue / pipe and resumes when B frees space | 1 message / 4 bytes |
+
+The shared-memory hand-off is deterministic. The page says that real programs need a semaphore, and shared memory
+has no built-in blocking, so the blocking sample falls back to the basic run for it.
+
+Samples: Basic Shared Memory, Direct Message Passing, Indirect Message Passing (HELLO FROM A = three messages),
+Unnamed Pipe Communication, Named Pipe Communication, and Blocking and Resuming. Blocking and Resuming keeps the
+selected mechanism if it is message passing or pipes; otherwise it uses message passing.
+
+**Animation script.** `ipcFrames()` compares each engine snapshot with the previous one and records:
+- the step kind (create, attach, write, read, detach, remove, send, receive, close, EOF, block, error);
+- the packets: a message into the queue tail or out of the head, a byte group into the write end or out of the read
+  end, a memory store into or load from cells, or an attachment link growing or shrinking;
+- both process states, the data sent and received, the status and one explanation.
+
+**View (`gui/IpcViews.*`).** Process A is on the left, the communication object in the centre and Process B on the
+right.
+- Shared memory: a segment of byte cells with attachment links. Cells fill as A stores and glow green as B loads.
+- Message passing: a kernel box with FIFO slots; the oldest message sits next to B.
+- Pipes: a tube with a write end and a read end. Bytes enter on the left; the oldest byte sits at the read end.
+- Blocked processes get an orange pulsing ring and a "⏸ Blocked" badge. A process that resumes gets a fading green
+  ring.
+
+Colours: blue = sender and data, purple = shared memory, teal = pipe, orange = blocked, green = received, grey =
+idle, red = error.
+
+One logical step is one `QVariantAnimation`. Pause freezes it through `PlaybackBar::playingChanged`, and Prev, a
+new mechanism or subtype, a new message, and Reset jump straight to the stored snapshot.
+
+The inspector shows mechanism, both process states, data sent and received, buffer usage (shared memory:
+attachments and contents), current operation, status and one explanation. The bottom panel has the event log (short
+explanations), Compare mechanisms, and the Live Linux demo (unchanged: NativeRunner + `ossim_helper`, owned objects,
+cleanup).
 
 ---
 

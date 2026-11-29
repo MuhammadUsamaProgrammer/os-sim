@@ -22,7 +22,7 @@ if(Qt6_FOUND AND Qt6Widgets_FOUND)
     ProcessTab.h ProcessTab.cpp LifecycleViews.h LifecycleViews.cpp
     IoTab.h IoTab.cpp IoViews.h IoViews.cpp
     MemAdvTab.h MemAdvTab.cpp MemAdvViews.h MemAdvViews.cpp
-    IpcTab.h IpcTab.cpp
+    IpcTab.h IpcTab.cpp IpcViews.h IpcViews.cpp
     ThreadsTab.h ThreadsTab.cpp
     LayoutAudit.h LayoutAudit.cpp
     PanelLayout.h PanelLayout.cpp

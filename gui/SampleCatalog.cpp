@@ -377,15 +377,16 @@ void MainWindow::registerSamples() {
                     .load([this, i] { return threads_->loadPreset(i); }));
     }
     {
-        std::vector<IpcPreset> v = ipcPresets();
-        for (int i = 0; i < (int)v.size(); ++i) {
-            QString mode = ipcModeName(v[i].cfg.mode);
-            if (v[i].cfg.mode == IpcMode::MessagePassing) mode += v[i].cfg.direct ? " (direct)" : " (indirect, mailbox)";
-            if (v[i].cfg.mode == IpcMode::Pipe) mode += v[i].cfg.namedPipe ? " (named FIFO)" : " (anonymous)";
-            reg(B("ipc", QString("preset-%1").arg(i), q(v[i].name), q(v[i].description)).cat(ipcModeName(v[i].cfg.mode)).mode(mode)
-                    .params(QString("%1 operation(s)").arg(v[i].ops.size()))
-                    .load([this, i] { return ipc_->loadPreset(i); }));
-        }
+        // Six generic samples; each one prepares the mechanism, its subtype and the message.
+        const QStringList names = IpcTab::sampleNames(), desc = IpcTab::sampleDescriptions();
+        const char* ids[6] = {"shm", "direct", "indirect", "pipe", "fifo", "blocking"};
+        const char* modes[6] = {"Shared memory", "Message passing (direct)", "Message passing (indirect, mailbox)",
+                                "Pipe (unnamed)", "Pipe (named FIFO)", "Message passing or pipe (selected)"};
+        const char* cats[6] = {kBasic, kBasic, kBasic, kBasic, kBasic, kSpecial};
+        for (int i = 0; i < 6; ++i)
+            reg(B("ipc", ids[i], names[i], desc[i]).cat(cats[i]).mode(modes[i])
+                    .params(i == 2 || i == 5 ? "message \"HELLO FROM A\"" : "message \"HELLO\"")
+                    .load([this, i] { return ipc_->loadSample(i); }));
     }
     {
         // Three generic samples (core/ioanim.h); each one sets every internal timing cost.
