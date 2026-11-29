@@ -12,6 +12,8 @@ public:
     void setTimeline(const std::vector<Segment>& tl, int visibleUntil = -1);
     void setVisibleUntil(int tick);         // animated mode: reveal up to this tick
     void setTitle(const QString& t) { title_ = t; update(); }
+    int visibleUntil() const { return visibleUntil_; }
+    QString title() const { return title_; }
     QSize sizeHint() const override;
 protected:
     void paintEvent(QPaintEvent*) override;

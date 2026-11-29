@@ -790,6 +790,35 @@ int MainWindow::runSelfTest() {
         for (const ProcMetrics& m : sched_->lastResult()->metrics)
             if (m.pid == p.pid && m.completion != p.finish) match = false;
     stCheck(match, "engine finish times equal core completion times");
+    // Prev / Step through the display history of the replay (the engine itself cannot run backwards)
+    {
+        stCheck(sched_->historySize() >= 30 && sched_->stepBack() && sched_->reviewTick() >= 0 && sched_->ganttVisibleUntil() > 0,
+                "scheduling: Prev after the replay finished shows an earlier tick");
+        while (sched_->stepBack()) {}
+        stCheck(sched_->reviewTick() == 0 && sched_->ganttVisibleUntil() == 1 && sched_->stateTableText().startsWith("P1 RUNNING 23"),
+                "scheduling: Prev back to tick 0 (P1 RUNNING, remaining 23)");
+        sched_->stepForward();
+        stCheck(sched_->reviewTick() == 1 && sched_->stateTableText().startsWith("P1 RUNNING 22"), "scheduling: Step goes forward through the history");
+        int guard = 0;
+        while (sched_->reviewTick() >= 0 && guard++ < 100) sched_->stepForward();
+        stCheck(sched_->reviewTick() == -1 && sched_->ganttVisibleUntil() == -1, "scheduling: stepping to the end returns to the final chart");
+        bool fin2 = false;
+        auto c2 = connect(sched_, &SchedulingTab::animationFinished, this, [&] { fin2 = true; });
+        sched_->runAnimated(150);
+        waitFor([&] { return sched_->historySize() >= 3; }, 5000);
+        stCheck(sched_->stepBack() && sched_->animationPaused() && sched_->reviewTick() >= 0, "scheduling: Prev during a replay pauses the engine");
+        int shownUntil = sched_->ganttVisibleUntil();
+        waitFor([] { return false; }, 400);
+        stCheck(sched_->ganttVisibleUntil() == shownUntil && sched_->animationRunning(), "scheduling: the reviewed tick stays on screen while paused");
+        sched_->stepForward();                    // Prev showed the tick before the live one
+        stCheck(sched_->reviewTick() == -1, "scheduling: Step returns to the live tick");
+        int before = sched_->historySize();
+        sched_->stepForward();                    // the live engine executes one more tick
+        stCheck(waitFor([&] { return sched_->historySize() >= before + 1; }, 3000), "scheduling: Step at the live tick advances the engine");
+        sched_->stopAnimation();
+        waitFor([&] { return fin2; }, 3000);
+        disconnect(c2);
+    }
     // Stop in the middle of a slow animation must not hang
     animDone = false;
     sched_->runAnimated(50);

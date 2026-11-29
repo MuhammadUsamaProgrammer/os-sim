@@ -67,8 +67,11 @@ SchedulingTab::SchedulingTab(QWidget* parent) : QWidget(parent) {
     runBtn_ = new QPushButton("Run");
     animBtn_ = new QPushButton("Run animated");
     compareBtn_ = new QPushButton("Compare all");
+    prevBtn_ = new QPushButton("◀ Prev");
+    prevBtn_->setToolTip("Show the previous tick of the animated replay (pauses it); works after it finished too");
     pauseBtn_ = new QPushButton("Pause");
-    stepBtn_ = new QPushButton("Step");
+    stepBtn_ = new QPushButton("Step ▶");
+    stepBtn_->setToolTip("Next tick: through the reviewed ticks first, then the live engine advances one tick");
     stopBtn_ = new QPushButton("Stop");
     speedSlider_ = new QSlider(Qt::Horizontal);
     speedSlider_->setRange(50, 1000);
@@ -79,8 +82,9 @@ SchedulingTab::SchedulingTab(QWidget* parent) : QWidget(parent) {
     g->addWidget(new QLabel("Algorithm:"), 0, 0); g->addWidget(algoCombo_, 0, 1, 1, 2);
     g->addWidget(new QLabel("Quantum:"), 1, 0);   g->addWidget(quantumSpin_, 1, 1, 1, 2);
     g->addWidget(runBtn_, 2, 0); g->addWidget(animBtn_, 2, 1); g->addWidget(compareBtn_, 2, 2);
-    g->addWidget(pauseBtn_, 3, 0); g->addWidget(stepBtn_, 3, 1); g->addWidget(stopBtn_, 3, 2);
-    g->addWidget(new QLabel("Speed:"), 4, 0); g->addWidget(speedSlider_, 4, 1); g->addWidget(speedLabel_, 4, 2);
+    g->addWidget(prevBtn_, 3, 0); g->addWidget(pauseBtn_, 3, 1); g->addWidget(stepBtn_, 3, 2);
+    g->addWidget(stopBtn_, 4, 0);
+    g->addWidget(new QLabel("Speed:"), 5, 0); g->addWidget(speedSlider_, 5, 1); g->addWidget(speedLabel_, 5, 2);
 
     // ---- left: integrated run (scheduling + memory + resources) ----
     auto* intBox = new QWidget;
@@ -207,14 +211,13 @@ SchedulingTab::SchedulingTab(QWidget* parent) : QWidget(parent) {
     connect(compareBtn_, &QPushButton::clicked, this, [this] { compareAll(); });
     connect(pauseBtn_, &QPushButton::clicked, this, [this] {
         paused_ = !paused_;
+        if (!paused_ && review_ >= 0) showHistory(-1);         // Resume continues from the live tick
         if (paused_) bridge_->pause(); else bridge_->resume();
         pauseBtn_->setText(paused_ ? "Resume" : "Pause");
+        updatePrevNext();
     });
-    connect(stepBtn_, &QPushButton::clicked, this, [this] {
-        paused_ = true;
-        pauseBtn_->setText("Resume");
-        bridge_->step();
-    });
+    connect(prevBtn_, &QPushButton::clicked, this, [this] { stepBack(); });
+    connect(stepBtn_, &QPushButton::clicked, this, [this] { stepForward(); });
     connect(stopBtn_, &QPushButton::clicked, this, &SchedulingTab::stopAnimation);
     connect(speedSlider_, &QSlider::valueChanged, this, [this](int v) {
         speedLabel_->setText(QString("%1 ms/tick").arg(v));
@@ -419,6 +422,9 @@ bool SchedulingTab::runAnimated(int delayMs) {
     summaryLabel_->setText("Animation running...");
     stateTable_->setRowCount(0);
     outTabs_->setCurrentIndex(1);
+    hist_.clear();
+    review_ = -1;
+    liveTitle_ = gantt_->title();
     paused_ = false;
     pauseBtn_->setText("Pause");
     setAnimControls(true);
@@ -447,8 +453,8 @@ void SchedulingTab::pauseAnimation() {
 
 void SchedulingTab::setAnimControls(bool running) {
     pauseBtn_->setEnabled(running);
-    stepBtn_->setEnabled(running);
     stopBtn_->setEnabled(running);
+    updatePrevNext();
     runBtn_->setEnabled(!running);
     compareBtn_->setEnabled(!running);
     intRunBtn_->setEnabled(!running);
@@ -456,10 +462,15 @@ void SchedulingTab::setAnimControls(bool running) {
 
 // Shows each process's state and remaining time from a thread-safe engine snapshot.
 void SchedulingTab::refreshStateTable() {
-    EngineSnapshot s = bridge_->snapshot();
-    stateTable_->setRowCount((int)s.procs.size());
-    for (int i = 0; i < (int)s.procs.size(); ++i) {
-        const ProcSnapshot& p = s.procs[i];
+    if (review_ >= 0) return;                    // an earlier tick is being reviewed
+    showProcs(bridge_->snapshot().procs);
+}
+
+// Fills the "Live process states" table.
+void SchedulingTab::showProcs(const std::vector<ProcSnapshot>& procs) {
+    stateTable_->setRowCount((int)procs.size());
+    for (int i = 0; i < (int)procs.size(); ++i) {
+        const ProcSnapshot& p = procs[i];
         stateTable_->setItem(i, 0, ui::roItem(QString("P%1").arg(p.pid)));
         auto* st = ui::roItem(stateName(p.state));
         if (p.state == ProcState::Running) ui::shade(st, ui::pidColor(p.pid).lighter(130));
@@ -474,14 +485,98 @@ void SchedulingTab::onEngineEvent(int tick, int pid, int state, const QString& t
     emit logMessage(text);
     bool executed = (pid >= 0 && (state == (int)ProcState::Running || state == (int)ProcState::Terminated) &&
                      !text.contains("arrived") && !text.contains("preempted")) || text.contains("CPU idle");
-    if (executed) gantt_->setVisibleUntil(tick + 1);
+    if (executed) {
+        if (review_ < 0) gantt_->setVisibleUntil(tick + 1);
+        // the state at the end of this tick, from the schedule the engine replays (exact at any speed)
+        std::vector<ProcSnapshot> procs;
+        for (const PCB& pc : lastProcs_) {
+            int done = 0;
+            bool runsNow = false;
+            if (last_)
+                for (const Segment& sg : last_->timeline) {
+                    if (sg.pid != pc.pid) continue;
+                    done += std::max(0, std::min(sg.end, tick + 1) - sg.start);
+                    runsNow = runsNow || (sg.start <= tick && tick < sg.end);
+                }
+            int rem = std::max(0, pc.burst - done);
+            ProcState st = rem == 0 ? ProcState::Terminated : runsNow ? ProcState::Running
+                         : pc.arrival <= tick ? ProcState::Ready : ProcState::New;
+            procs.push_back({pc.pid, st, rem});
+        }
+        TickView v{tick, tick + 1, procs};
+        if (!hist_.empty() && hist_.back().tick == tick) hist_.back() = v;   // same tick, later state
+        else hist_.push_back(v);
+    }
     refreshStateTable();
+    updatePrevNext();
+}
+
+// Shows history entry `index` (-1 = back to the live / final state).
+void SchedulingTab::showHistory(int index) {
+    review_ = index;
+    if (index < 0) {
+        gantt_->setTitle(liveTitle_);
+        gantt_->setVisibleUntil(bridge_->running() ? (hist_.empty() ? 0 : hist_.back().until) : -1);
+        if (bridge_->running()) showProcs(bridge_->snapshot().procs);
+        else if (!hist_.empty()) showProcs(hist_.back().procs);
+    } else {
+        const TickView& v = hist_[index];
+        gantt_->setTitle(QString("%1  -  reviewing tick %2 of %3 (Step goes forward)").arg(liveTitle_).arg(v.tick)
+                             .arg(hist_.back().tick));
+        gantt_->setVisibleUntil(v.until);
+        showProcs(v.procs);
+    }
+    updatePrevNext();
+}
+
+void SchedulingTab::updatePrevNext() {
+    bool running = bridge_->running();
+    int cur = review_ >= 0 ? review_ : (int)hist_.size() - 1;
+    prevBtn_->setEnabled(cur > 0);
+    stepBtn_->setEnabled(running || review_ >= 0);
+}
+
+bool SchedulingTab::stepBack() {
+    int cur = review_ >= 0 ? review_ : (int)hist_.size() - 1;
+    if (cur <= 0) return false;
+    if (bridge_->running() && !paused_) {         // freeze the engine while reviewing
+        paused_ = true;
+        bridge_->pause();
+        pauseBtn_->setText("Resume");
+        cur = (int)hist_.size() - 1;
+    }
+    showHistory(cur - 1);
+    return true;
+}
+
+bool SchedulingTab::stepForward() {
+    if (review_ >= 0) {                           // move forward through the reviewed ticks
+        showHistory(review_ + 1 >= (int)hist_.size() - 1 ? -1 : review_ + 1);
+        return true;
+    }
+    if (!bridge_->running()) return false;
+    paused_ = true;
+    pauseBtn_->setText("Resume");
+    bridge_->step();                              // the live engine executes one more tick
+    return true;
+}
+
+int SchedulingTab::reviewTick() const { return review_ >= 0 ? hist_[review_].tick : -1; }
+int SchedulingTab::ganttVisibleUntil() const { return gantt_->visibleUntil(); }
+QString SchedulingTab::stateTableText() const {
+    QStringList v;
+    for (int r = 0; r < stateTable_->rowCount(); ++r)
+        v << QString("%1 %2 %3").arg(stateTable_->item(r, 0) ? stateTable_->item(r, 0)->text() : "")
+                 .arg(stateTable_->item(r, 1) ? stateTable_->item(r, 1)->text() : "").arg(stateTable_->item(r, 2) ? stateTable_->item(r, 2)->text() : "");
+    return v.join("; ");
 }
 
 // Animation done: show the metrics and check the engine against core/.
 void SchedulingTab::onEngineFinished() {
-    setAnimControls(false);
+    review_ = -1;
+    gantt_->setTitle(liveTitle_);
     refreshStateTable();
+    setAnimControls(false);
     if (!last_) return;
     std::vector<PCB> fin = bridge_->pcbs();
     bool complete = true, match = true;
@@ -493,6 +588,7 @@ void SchedulingTab::onEngineFinished() {
     if (complete) {
         gantt_->setVisibleUntil(-1);
         showResult(*last_);
+        liveTitle_ = gantt_->title();
         emit logMessage(QString("Engine finished: finish times %1 core/ completion times")
                             .arg(match ? "MATCH" : "DO NOT MATCH"));
     } else {

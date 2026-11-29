@@ -489,6 +489,20 @@ Status: done. Baseline before the change (commit f1adcfb): 0 warnings, ctest 21/
   checks, 0 failures`); `--selftest` exit 0 (695 PASS, 36 IPC checks including the four live demos); ASan/UBSan
   build: self-test exit 0, no reports; `--layout-report 1366x768,1024x768,910x480`: 0 problems.
 
+## CPU Scheduling: Prev button for the animated replay
+- Problem: *Run animated* (thread engine) had only Pause / Step / Stop; there was no way to go back.
+- Changed (`gui/SchedulingTab.*`):
+  - New **◀ Prev** button. The tab records a display snapshot after every executed tick: Gantt progress plus each
+    process's state and remaining time, computed from the core schedule the engine replays, so it is exact at any
+    speed.
+  - Prev pauses a running replay and shows the previous tick. It also works after the replay finished.
+  - Step ▶ moves forward through the reviewed ticks first, then advances the live engine by one tick.
+  - Resume returns to the live tick.
+  - The engine (threads, semaphores, condition variable) is unchanged and is never rewound.
+- Tests: `--selftest` exit 0 (702 PASS; 7 new checks: Prev after finishing, back to tick 0 = P1 RUNNING 23, Step
+  forward through the history, back to the final chart, Prev during a replay pauses the engine, the reviewed tick
+  stays on screen, Step at the live tick advances the engine); 3 consecutive runs green; `--layout-report`: 0 problems.
+
 ## Definition of done
 - [x] Clean build with zero warnings, all tests green.
 - [x] Every number of the project spec Section 6 is asserted in a test and passes.

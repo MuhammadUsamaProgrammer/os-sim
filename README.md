@@ -37,7 +37,8 @@ readers-writers and dining-philosophers problems (details: `docs/PHASE3_MODULES.
   `File > Load Built-in Sample`; `File > Open File...` imports your own files.
 - **Thread engine:** *Run animated* replays the schedule with one `pthread` per process plus a
   clock thread (mutex + `sem_t` handshake + `pthread_cond_*` for pause/step + `pipe()` log channel).
-  Pause, Step, Stop and a speed slider are available. The logs are byte-identical on every run.
+  Prev, Pause, Step, Stop and a speed slider are available. Prev reviews earlier ticks from a per-tick display
+  history, because the threads cannot run backwards. The logs are byte-identical on every run.
 - **Memory:** FIFO, LRU and Optimal page replacement with a frame table (hits green, faults red,
   evicted pages), fault/hit/hit-ratio summaries, a comparison chart, a Belady's anomaly demo and a page
   table built by an equal-share frame allocator.
@@ -216,6 +217,13 @@ so they work from any working directory. See `docs/SAMPLES.md` for the full inve
 4. **Run animated** replays the schedule with the thread engine. Watch the Gantt chart grow, the
    *Live process states* tab and the event log. Use Pause/Resume, Step and Stop, and the speed slider
    (50–1000 ms per tick).
+   - **◀ Prev** pauses the replay and shows the previous tick: the Gantt chart up to that tick and every
+     process's state and remaining time. It also works after the replay has finished.
+   - **Step ▶** first moves forward through the reviewed ticks; at the live tick it lets the engine execute one
+     more tick.
+   - **Resume** returns to the live tick and continues.
+   - The threaded engine itself is never rewound. The reviewed states come from the same core schedule the
+     engine replays.
 5. **Compare all** fills the *Comparison* tab: a table (best value per column in bold green) and a bar chart.
 6. **Integrated run** page: `File > Load sample > requests_integrated.csv` sets everything up
    (processes_srtf.csv, RR q=2). Tick or untick *Deadlock avoidance (Banker's)* and press

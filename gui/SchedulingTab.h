@@ -2,6 +2,7 @@
 // animated replay through the threaded engine, and algorithm comparison.
 #pragma once
 #include <QWidget>
+#include "engine.h"
 #include <optional>
 #include <vector>
 #include "scheduler.h"
@@ -34,6 +35,16 @@ public:
     // Pauses a running animated replay (no-op otherwise); resume with the Resume button.
     void pauseAnimation();
     bool animationPaused() const { return paused_; }
+    // Previous / next tick of the animated replay. The thread engine cannot run backwards, so the
+    // tab keeps a snapshot of the display after every executed tick (Gantt progress, process
+    // states) and Prev shows an earlier one; Step first moves forward through that history,
+    // then advances the live engine again. Prev pauses a running replay; it also works after it finished.
+    bool stepBack();
+    bool stepForward();
+    int reviewTick() const;                  // tick being reviewed, -1 = showing the live state
+    int historySize() const { return (int)hist_.size(); }
+    QString stateTableText() const;          // "P1 Running 3; P2 Ready 3; ..." (self-test)
+    int ganttVisibleUntil() const;
     // Integrated run (scheduling + paging + resources); avoidance = Banker's on/off.
     bool runIntegrated();
     void setIntegratedOptions(const QString& requestsFile, bool avoidance, bool autoRecover, int frames, int k);
@@ -66,11 +77,14 @@ private:
     void showResult(const SchedResult& r);
     void setAnimControls(bool running);
     void refreshStateTable();
+    void showProcs(const std::vector<ProcSnapshot>& procs);
+    void showHistory(int index);
+    void updatePrevNext();
 
     QTableWidget* procTable_;
     QComboBox* algoCombo_;
     QSpinBox* quantumSpin_;
-    QPushButton *runBtn_, *animBtn_, *compareBtn_, *pauseBtn_, *stepBtn_, *stopBtn_;
+    QPushButton *runBtn_, *animBtn_, *compareBtn_, *prevBtn_, *pauseBtn_, *stepBtn_, *stopBtn_;
     QSlider* speedSlider_;
     QLabel* speedLabel_;
     GanttWidget* gantt_;
@@ -96,4 +110,9 @@ private:
     std::vector<PCB> lastProcs_;
     std::optional<IntegratedResult> integ_;
     bool paused_ = false;
+    // display history of the animated replay (one entry per executed tick, last = live / final)
+    struct TickView { int tick; int until; std::vector<ProcSnapshot> procs; };
+    std::vector<TickView> hist_;
+    int review_ = -1;                        // index into hist_ being shown, -1 = live
+    QString liveTitle_;
 };
