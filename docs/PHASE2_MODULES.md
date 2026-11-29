@@ -306,7 +306,7 @@ ago goes out first. This is illustrative: no host memory is touched.
 
 ---
 
-## M5 I/O Management (`core/iomodel.*`, `gui/IoTab.*`, `gui/IoViews.*`, `tests/test_io.cpp`)
+## M5 I/O Management (`core/iomodel.*`, `core/ioanim.*`, `gui/IoTab.*`, `gui/IoViews.*`, `tests/test_io.cpp`, `tests/test_ioanim.cpp`)
 
 **Model.** Conceptual logical ticks; not hardware emulation. The three modes share one workload:
 N units, a device that readies a unit every R ticks, a controller buffer of B units (back-pressure
@@ -348,7 +348,7 @@ The comparison uses a **common window** (the slowest latency) for all three mode
 | Interrupt | U U U I C U I C | 8 | 4 |
 | DMA | S S U U U U U D | 8 | 5 |
 
-**Other presets** (real numbers, common window):
+**Other presets** (`ioPresets()`, engine tests only; real numbers, common window):
 - **Small transfer (1 unit):** DMA overhead 5 ticks vs interrupt overhead 2, so DMA is not always
   best.
 - **Bulk transfer (32 units):** DMA useful 94 vs interrupt 1, with interrupt overhead 96.
@@ -356,7 +356,95 @@ The comparison uses a **common window** (the slowest latency) for all three mode
 - **Cycle stealing:** exactly 32 stalled ticks, one per unit.
 - **Back-pressure:** the device stalls on a full buffer; nothing is lost.
 
-**Tests.** `test_io` (49 checks).
+**Tests.** `test_io` (49 checks, engine) and `test_ioanim` (50 checks, animation script).
+
+### The simplified page (what the student sees)
+
+The page is animation-focused. The only controls are:
+- the **mode** (Polling / Interrupt / DMA, segmented buttons; changing it resets the simulation),
+- the **number of data units** (1-16, default 4),
+- **Load Sample**, **Compare Modes**, and the playback bar (Run, Pause / Resume, Prev, Next, Reset, speed).
+
+Every timing cost (device interval, buffer, poll interval, copy, ISR, DMA setup / completion / rate, cycle stealing)
+is set by the loaded sample. These values are kept inside the engine; they are not exposed as controls. The
+comparison page lists them as the "Assumptions".
+
+| Sample (`ioSamples()`) | N | R | B | P | C | I | S | E | D | Cycle stealing |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Basic Data Transfer (default) | 4 | 3 | 8 | 2 | 2 | 1 | 2 | 1 | 1 | off |
+| Slow Device | 4 | 8 | 8 | 2 | 2 | 1 | 2 | 1 | 1 | off |
+| Bulk Data Transfer | 12 | 1 | 4 | 2 | 2 | 1 | 2 | 1 | 2 | on |
+
+W (useful CPU work) is 1000 ticks in all three samples. C = 2 is chosen so that "reading the unit" and "writing it
+to RAM" are two visible steps. Changing the number of data units keeps the sample's other values.
+
+Real results (engine, common window):
+
+| Sample | Mode | Completion | Useful CPU | I/O overhead | Polls | Interrupts | Stalls |
+|---|---|---|---|---|---|---|---|
+| Basic (4 units) | Polling | 16 | 2 / 16 | 14 | 6 | 0 | 0 |
+| | Interrupt | 15 | 4 / 16 | 12 | 0 | 4 | 0 |
+| | DMA | 14 | 13 / 16 | 3 | 0 | 1 | 0 |
+| Slow Device | Polling | 36 | 12 / 36 | 24 | 16 | 0 | 0 |
+| | Interrupt | 35 | 24 / 36 | 12 | 0 | 4 | 0 |
+| | DMA | 34 | 33 / 36 | 3 | 0 | 1 | 0 |
+| Bulk (12 units) | Polling | 30 | 8 / 37 | 29 | 5 | 0 | 0 |
+| | Interrupt | 37 | 1 / 37 | 36 | 0 | 12 | 0 |
+| | DMA | 27 | 22 / 37 | 3 | 0 | 1 | 12 |
+
+DMA is not always the fastest. Bulk with 1 data unit gives completion 5 (Polling) / 4 (Interrupt) / 5 (DMA).
+
+**Animation script (`core/ioanim.*`, pure).** `ioFrames(result)` turns each engine tick into packets. Each packet
+has a route (`IoNode` path), a time window inside the tick (`t0..t1`) and the part of the route it covers
+(`p0..p1`). Every frame also carries a CPU state label, a device status, the bus activity, one plain-language
+explanation, the unit ids in the controller buffer and in RAM, and a completion flag. Inside a tick the packets
+follow the engine's order: the device produces first, then the CPU acts, then the DMA controller moves data.
+- Production: `D<n>` goes Device -> Controller.
+- Polling: `Status?` goes CPU -> Controller; the reply goes back as `READY` (green) or `BUSY` (orange).
+- CPU copy (polling, or inside the interrupt handler): Controller -> CPU in the first copy tick, CPU -> RAM in the
+  last one. With C > 2 the unit is held in the CPU in between.
+- Interrupt: an `IRQ` pulse goes Controller -> Interrupt Controller, then Interrupt Controller -> CPU when the CPU
+  takes it. The CPU state shows Working -> Interrupt service -> Data transfer -> Working.
+- DMA: a `Setup` command goes CPU -> DMA controller, spread over S ticks. Each data unit goes Controller -> RAM
+  over the bus, spread over D ticks, and never passes through the CPU. The DMA controller then sends a `DONE`
+  interrupt to the Interrupt Controller, and on to the CPU (completion ISR). With cycle stealing, the CPU shows
+  "Waiting for bus" on the DMA bus cycles.
+
+`test_ioanim` checks every rule for all three samples, every mode and 1-16 units:
+- every route is legal for the mode;
+- each unit is produced once and reaches RAM once, in order;
+- the buffer and RAM contents equal the engine state;
+- poll replies match the device status;
+- there is one IRQ delivery per interrupt and one poll request per poll;
+- every timing window is valid;
+- the 2-unit hand-traced example matches;
+- the output is deterministic.
+
+**View (`gui/IoViews.*`).** `IoSystemView` draws the seven components: CPU, Interrupt Controller, RAM, System Bus,
+I/O Device, Device Controller and DMA Controller.
+- Components the mode does not use are drawn grey and dashed, marked "not used in ...".
+- Packets move along their routes. The route is highlighted with moving dashes and an arrowhead.
+- RAM and the controller buffer fill and empty only when a packet arrives.
+- The bus shows its owner colour.
+- Colours: blue = CPU and data, green = ready / done, orange = interrupts and waiting, purple = RAM,
+  teal = DMA, grey = unused. Text labels and timeline letters are always shown too, so colour is never the
+  only signal.
+
+One logical tick is one `QVariantAnimation` from 0 to 1, lasting `PlaybackBar::animMs()`. Pause freezes the
+animation through `PlaybackBar::playingChanged`. Prev, a mode change and Reset jump straight to the stored
+snapshot. The speed and the frame rate never change a result: the self-test plays the same trace at 60 ms and
+1400 ms and compares the results.
+
+The inspector shows only CPU state, device status, units transferred and remaining, bus activity, elapsed time and
+one explanation. The bottom panel has three pages:
+- **Timeline:** CPU lane U/P/I/C/S/-/W and a data-transfer lane C/T.
+- **Event log.**
+- **Compare modes:** aligned CPU lanes, a table of completion time, useful work, I/O overhead, polls, interrupts
+  and CPU utilisation, a bar chart, and the assumptions.
+
+CPU utilisation = useful-work ticks / common observation window. The six older presets (`ioPresets()`) remain in
+the core and are still checked by `test_io`, and the self-test uses the hand-traced one. The page itself offers
+only the three samples.
 
 ---
 

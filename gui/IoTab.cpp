@@ -1,16 +1,18 @@
-// IoTab.cpp - I/O Management module (M5).
+// IoTab.cpp - simplified, animation-focused I/O Management page.
+// The engine (runIo / compareIo) computes every tick; ioFrames() turns the trace into packets;
+// this page only shows them. Playback speed changes the wall-clock rate, never a result.
 #include "IoTab.h"
-#include <QCheckBox>
-#include <QComboBox>
+#include <QButtonGroup>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
 #include <QPlainTextEdit>
+#include <QPushButton>
+#include <QRegularExpression>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSpinBox>
-#include <QSplitter>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QVBoxLayout>
@@ -19,213 +21,188 @@
 #include "ModuleKit.h"
 #include "Style.h"
 
-static QSpinBox* spin(int lo, int hi, int v, const QString& tip) {
-    auto* s = new QSpinBox;
-    s->setRange(lo, hi);
-    s->setValue(v);
-    s->setToolTip(tip);
-    return s;
-}
+static const IoMode kModes[3] = {IoMode::Polling, IoMode::Interrupt, IoMode::DMA};
 
 IoTab::IoTab(QWidget* parent) : QWidget(parent) {
     header_ = new ModuleHeader("I/O Management: Polling, Interrupts and DMA",
-        "The same transfer (same device schedule, same CPU work) done three ways. Logical ticks, conceptual "
-        "model: no real hardware, registers or physical memory are touched.");
-    mode_ = new QComboBox;
-    for (IoMode m : {IoMode::Polling, IoMode::Interrupt, IoMode::DMA}) mode_->addItem(ioModeName(m));
-    preset_ = new QComboBox;
-    preset_->addItem("(custom)");
-    for (const IoPreset& p : ioPresets()) preset_->addItem(QString::fromStdString(p.name));
-    units_ = spin(1, 256, 4, "Data units to transfer (N)");
-    interval_ = spin(1, 50, 3, "Device: ticks between two ready units (R)");
-    buffer_ = spin(1, 64, 8, "Device controller buffer capacity (B); full buffer = device stalls");
-    poll_ = spin(1, 50, 2, "Polling: ticks between status checks (P)");
-    work_ = spin(0, 100000, 1000, "Useful CPU work available (ticks)");
-    copy_ = spin(1, 20, 1, "CPU ticks to copy one unit (C)");
-    isr_ = spin(1, 20, 1, "Interrupt service routine ticks (I)");
-    setup_ = spin(1, 50, 2, "Ticks to program the DMA controller (S)");
-    complete_ = spin(1, 20, 1, "DMA completion ISR ticks (E)");
-    rate_ = spin(1, 20, 1, "DMA ticks per unit (D)");
-    steal_ = new QCheckBox("DMA cycle stealing (CPU stalls on DMA bus ticks)");
+        "Watch the same data transfer done three ways and see how much CPU time each one needs. "
+        "Conceptual logical-tick model: no real hardware is touched.");
+
+    // ---- configuration: mode, number of data units, Compare Modes
+    auto* modeRow = new QWidget;
+    auto* ml = new QHBoxLayout(modeRow);
+    ml->setContentsMargins(0, 0, 0, 0);
+    ml->setSpacing(0);
+    modeGroup_ = new QButtonGroup(this);
+    modeGroup_->setExclusive(true);
+    const char* names[3] = {"Polling", "Interrupt", "DMA"};
+    const char* tips[3] = {"Polling: the CPU repeatedly checks the device and copies the data itself",
+                           "Interrupt-driven I/O: the device interrupts the CPU when data is ready",
+                           "Direct Memory Access: the DMA controller moves the data into RAM"};
+    for (int i = 0; i < 3; ++i) {
+        auto* b = new QPushButton(names[i]);
+        b->setCheckable(true);
+        b->setToolTip(tips[i]);
+        b->setAccessibleName(QString("Mode %1").arg(names[i]));
+        b->setMinimumWidth(10);
+        modeGroup_->addButton(b, i);
+        ml->addWidget(b, 1);
+    }
+    modeGroup_->button(0)->setChecked(true);
+    // segmented look: the selected mode is filled with the theme's highlight colour (light and dark)
+    modeRow->setStyleSheet("QPushButton { padding: 5px 4px; }"
+                           "QPushButton:checked { background-color: palette(highlight); color: palette(highlighted-text);"
+                           " font-weight: bold; border: 1px solid palette(highlight); }");
+    modeInfo_ = new QLabel;
+    modeInfo_->setWordWrap(true);
+    units_ = new QSpinBox;
+    units_->setRange(1, 16);
+    units_->setValue(4);
+    units_->setToolTip("Number of data units (D1, D2, ...) the device sends to RAM");
+    units_->setAccessibleName("Number of data units");
+    compareBtn_ = new QPushButton("Compare Modes");
+    compareBtn_->setToolTip("Run Polling, Interrupt-driven I/O and DMA on the same workload and compare them");
+    auto* hint = new QLabel("Timing costs come from the loaded sample.");
+    hint->setWordWrap(true);
+    hint->setEnabled(false);
     auto* cfgW = new QWidget;
     auto* cf = new QFormLayout(cfgW);
-    cf->setSpacing(6);
-    cf->addRow("Mode:", mode_);
-    cf->addRow("Preset:", preset_);
-    cf->addRow(new QLabel("<b>Shared workload</b>"));
-    cf->addRow("Data units N:", units_);
-    cf->addRow("Device interval R:", interval_);
-    cf->addRow("Controller buffer B:", buffer_);
-    cf->addRow("CPU work W:", work_);
-    cf->addRow(new QLabel("<b>Mode costs (ticks)</b>"));
-    cf->addRow("Poll interval P:", poll_);
-    cf->addRow("Copy per unit C:", copy_);
-    cf->addRow("ISR I:", isr_);
-    cf->addRow("DMA setup S:", setup_);
-    cf->addRow("DMA completion E:", complete_);
-    cf->addRow("DMA per unit D:", rate_);
-    cf->addRow(steal_);
-    auto* note = new QLabel("Order inside a tick: device produces (and raises IRQ) -> CPU acts (IRQs are taken at the "
-                            "tick boundary) -> DMA transfers. One CPU state per tick.");
-    note->setWordWrap(true);
-    cf->addRow(note);
+    cf->setSpacing(8);
+    cf->addRow(new QLabel("<b>Mode</b>"));
+    cf->addRow(modeRow);
+    cf->addRow(modeInfo_);
+    cf->addRow("Data units:", units_);
+    cf->addRow(compareBtn_);
+    cf->addRow(hint);
 
-    diagram_ = new SystemDiagram;
-    regs_ = new QTableWidget(0, 2);
-    regs_->setHorizontalHeaderLabels({"Register / counter", "Value"});
-    regs_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
-    regs_->setWordWrap(true);
-    regs_->verticalHeader()->setVisible(false);
-    regs_->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    code_ = new PseudoCodeView;
-    auto* ins = new QSplitter(Qt::Vertical);
-    ins->addWidget(regs_);
-    ins->addWidget(code_);
-    ins->setSizes({280, 150});
+    // ---- central animation and the short inspector
+    view_ = new IoSystemView;
+    auto mk = [] { auto* l = new QLabel("-"); l->setWordWrap(true); l->setTextInteractionFlags(Qt::TextSelectableByMouse); return l; };
+    cpuL_ = mk(); devL_ = mk(); doneL_ = mk(); leftL_ = mk(); busL_ = mk(); timeL_ = mk();
+    explain_ = new QLabel;
+    explain_->setWordWrap(true);
+    explain_->setFrameShape(QFrame::StyledPanel);
+    explain_->setMargin(6);
+    explain_->setMinimumHeight(60);
+    explain_->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    auto* insW = new QWidget;
+    auto* il = new QVBoxLayout(insW);
+    auto* form = new QFormLayout;
+    form->setSpacing(6);
+    form->addRow("CPU:", cpuL_);
+    form->addRow("Device:", devL_);
+    form->addRow("Transferred:", doneL_);
+    form->addRow("Remaining:", leftL_);
+    form->addRow("Bus:", busL_);
+    form->addRow("Elapsed time:", timeL_);
+    il->addLayout(form);
+    il->addWidget(new QLabel("<b>What is happening</b>"));
+    il->addWidget(explain_);
+    il->addStretch(1);
 
+    // ---- playback (Run, Pause/Resume, Prev, Next, Reset, speed)
     bar_ = new PlaybackBar;
+    bar_->setStopVisible(false);
+
+    // ---- bottom: timeline, event log, comparison
     bottom_ = new QTabWidget;
     timeline_ = new IoTimeline;
     timelineScroll_ = new QScrollArea;
     timelineScroll_->setWidget(timeline_);
-    bottom_->addTab(timelineScroll_, "Timeline (CPU, device, bus, DMA)");
+    bottom_->addTab(timelineScroll_, "Timeline");
     log_ = new QPlainTextEdit;
     log_->setReadOnly(true);
     bottom_->addTab(log_, "Event log");
     cmpLanes_ = new IoTimeline;
     auto* lanesScroll = new QScrollArea;
     lanesScroll->setWidget(cmpLanes_);
+    lanesScroll->setMinimumHeight(90);
     cmpTable_ = new QTableWidget;
     cmpTable_->verticalHeader()->setVisible(false);
     cmpTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    cmpTable_->setMinimumHeight(110);
     cmpChart_ = new BarChartWidget;
-    auto* defs = new QLabel(
-        "<b>Definitions</b> (logical ticks): <i>latency</i> = tick when the last unit is in RAM and handled; "
-        "<i>useful</i>, <i>overhead</i> (poll + copy + ISR + DMA setup/completion), <i>idle/stall</i> are CPU ticks in the "
-        "COMMON window (the slowest mode's latency), so all three use the same observation window; throughput = units / latency. "
-        "DMA is not always best: its setup can dominate tiny transfers.");
-    defs->setWordWrap(true);
-    auto* cmpW = new QWidget;
-    auto* cl = new QVBoxLayout(cmpW);
+    cmpChart_->setMinimumHeight(150);
+    cmpNote_ = new QLabel;
+    cmpNote_->setWordWrap(true);
+    cmpPage_ = new QWidget;
+    auto* cl = new QVBoxLayout(cmpPage_);
     auto* ch = new QHBoxLayout;
     ch->addWidget(cmpTable_, 3);
     ch->addWidget(cmpChart_, 2);
     cl->addWidget(lanesScroll, 2);
     cl->addLayout(ch, 3);
-    cl->addWidget(defs);
+    cl->addWidget(cmpNote_);
     auto* cmpScroll = new QScrollArea;
-    cmpW->setMinimumHeight(460);
-    cmpScroll->setWidget(cmpW);
+    cmpPage_->setMinimumHeight(420);
+    cmpScroll->setWidget(cmpPage_);
     cmpScroll->setWidgetResizable(true);
-    bottom_->addTab(cmpScroll, "Compare the three modes");
+    bottom_->addTab(cmpScroll, "Compare modes");
 
-    assembleModule(this, header_, cfgW, titledBox("System (schematic)", diagram_), titledBox("Inspector", ins), bar_, bottom_);
+    assembleModule(this, header_, cfgW, titledBox("System", view_), titledBox("Inspector", insW), bar_, bottom_);
 
-    connect(mode_, &QComboBox::currentIndexChanged, this, [this] { if (!loading_) rebuild(); });
-    connect(preset_, &QComboBox::currentIndexChanged, this, [this](int i) { if (!loading_ && i > 0) loadPreset(i - 1); });
-    for (QSpinBox* s : {units_, interval_, buffer_, poll_, work_, copy_, isr_, setup_, complete_, rate_})
-        connect(s, &QSpinBox::valueChanged, this, [this] {
-            if (loading_) return;
-            loading_ = true;
-            preset_->setCurrentIndex(0);
-            loading_ = false;
-            rebuild();
-        });
-    connect(steal_, &QCheckBox::toggled, this, [this] { if (!loading_) rebuild(); });
+    connect(modeGroup_, &QButtonGroup::idClicked, this, [this](int id) { setMode(kModes[id]); });
+    connect(units_, &QSpinBox::valueChanged, this, [this] { if (!loading_) rebuild(); });
+    connect(compareBtn_, &QPushButton::clicked, this, &IoTab::compareModes);
     connect(bar_, &PlaybackBar::positionChanged, this, &IoTab::showTick);
     connect(bar_, &PlaybackBar::resetRequested, this, [this] { rebuild(); });
-    loadPreset(0);
-}
-
-IoParams IoTab::readParams() const {
-    IoParams p;
-    p.units = units_->value(); p.deviceInterval = interval_->value(); p.bufferCap = buffer_->value();
-    p.pollInterval = poll_->value(); p.cpuWork = work_->value(); p.copyCost = copy_->value(); p.isrCost = isr_->value();
-    p.dmaSetup = setup_->value(); p.dmaComplete = complete_->value(); p.dmaRate = rate_->value();
-    p.cycleStealing = steal_->isChecked();
-    return p;
+    // Pause freezes the packets in mid-flight; the last tick may finish its motion.
+    connect(bar_, &PlaybackBar::playingChanged, this, [this](bool playing) {
+        if (playing) view_->setFrozen(false);
+        else if (bar_->position() < bar_->length()) view_->setFrozen(true);
+    });
+    loadSample(0);
 }
 
 bool IoTab::rebuild() {
-    diagram_->setResult(nullptr);
+    IoParams p = base_;
+    p.units = units_->value();
+    view_->setTrace(nullptr, nullptr);
+    frames_.clear();
     try {
-        result_ = runIo((IoMode)mode_->currentIndex(), readParams());
-        compare_ = compareIo(readParams());
+        result_ = runIo(mode_, p);
+        compare_ = compareIo(p);
     } catch (const std::exception& e) {
         result_.reset();
         compare_.clear();
         bar_->setLength(0);
-        header_->setStatus(QString("Invalid parameters: %1").arg(e.what()), ui::semError());
+        header_->setStatus(QString("Invalid workload: %1").arg(e.what()), ui::semError());
         return false;
     }
-    diagram_->setResult(&*result_);
-    QStringList lines;
-    for (const std::string& s : ioPseudocode(result_->mode)) lines << QString::fromStdString(s);
-    code_->setLines(lines);
+    frames_ = ioFrames(*result_);
+    view_->setTrace(&*result_, &frames_);
+    modeInfo_->setText(QString::fromStdString(ioModeSummary(mode_)));
     log_->clear();
+    static const QRegularExpression unitRe("\\bunit (\\d+)");
     for (const IoTick& k : result_->ticks)
-        for (const std::string& e : k.events) log_->appendPlainText(QString("[t=%1] %2").arg(k.t).arg(QString::fromStdString(e)));
+        for (const std::string& e : k.events)
+            log_->appendPlainText(QString("[t=%1] %2").arg(k.t).arg(QString::fromStdString(e).replace(unitRe, "D\\1")));
     bar_->setLength((int)result_->ticks.size());
     fillComparison();
     showTick(0, false);
-    emit logMessage(QString("I/O: %1, %2 units -> complete at t=%3, useful CPU %4 of %5 ticks")
-                        .arg(ioModeName(result_->mode)).arg(result_->params.units).arg(result_->m.completion)
+    emit logMessage(QString("I/O: %1, %2 data units -> complete at t=%3, useful CPU %4 of %5 ticks")
+                        .arg(ioModeName(result_->mode)).arg(p.units).arg(result_->m.completion)
                         .arg(result_->m.useful).arg(result_->m.window));
     return true;
 }
 
 void IoTab::showTick(int pos, bool forward) {
     if (!result_) return;
-    diagram_->setTick(pos, forward ? bar_->animMs() : 0);
+    view_->setPosition(pos, forward ? bar_->animMs() : 0);
     timeline_->setResults({&*result_}, pos);
     timelineScroll_->horizontalScrollBar()->setValue(std::max(0, pos * 14 - timelineScroll_->viewport()->width() / 2));
-    const IoTick* k = pos > 0 ? &result_->ticks[pos - 1] : nullptr;
-    code_->setCurrent(k ? k->pseudoLine : -1);
-    // counters up to this tick
-    IoMetrics m;
-    for (int i = 0; i < pos; ++i) {
-        switch (result_->ticks[i].cpu) {
-            case CpuAct::Useful: ++m.useful; break;
-            case CpuAct::Poll: ++m.poll; break;
-            case CpuAct::Copy: ++m.copy; break;
-            case CpuAct::ISR: ++m.isr; break;
-            case CpuAct::DMASetup: ++m.setup; break;
-            case CpuAct::DMAComplete: ++m.dmaComplete; break;
-            case CpuAct::Idle: ++m.idle; break;
-            case CpuAct::BusStall: ++m.stall; break;
-        }
-    }
-    std::vector<std::pair<QString, QString>> rows = {
-        {"Logical tick", QString::number(pos)},
-        {"CPU state (this tick)", k ? cpuActName(k->cpu) : "-"},
-        {"Device status register", k ? (k->buffer > 0 ? "READY" : "BUSY") : "BUSY"},
-        {"Controller buffer", QString("%1 / %2").arg(k ? k->buffer : 0).arg(result_->params.bufferCap)},
-        {"Units produced", QString("%1 / %2").arg(k ? k->produced : 0).arg(result_->params.units)},
-        {"Units in RAM", QString("%1 / %2").arg(k ? k->ram : 0).arg(result_->params.units)},
-        {"Pending interrupts", QString::number(k ? k->pending : 0)},
-        {"DMA count register", result_->mode == IoMode::DMA ? QString::number(k ? k->dmaLeft : result_->params.units) : "-"},
-        {"Bus owner", k ? (k->bus == BusUse::CPU ? "CPU (copy)" : k->bus == BusUse::DMA ? "DMA controller" : "free") : "free"},
-        {"Useful CPU ticks so far", QString::number(m.useful)},
-        {"Overhead so far (poll/copy/ISR/DMA)", QString("%1 / %2 / %3 / %4").arg(m.poll).arg(m.copy).arg(m.isr).arg(m.setup + m.dmaComplete)},
-        {"Idle / stall so far", QString("%1 / %2").arg(m.idle).arg(m.stall)},
-    };
-    regs_->setRowCount((int)rows.size());
-    for (int r = 0; r < (int)rows.size(); ++r) {
-        auto* a = ui::roItem(rows[r].first);
-        a->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-        regs_->setItem(r, 0, a);
-        regs_->setItem(r, 1, ui::roItem(rows[r].second));
-    }
-    QString st = QString("%1 | tick %2 of %3").arg(ioModeName(result_->mode)).arg(pos).arg(result_->ticks.size());
-    if (k) {
-        QStringList ev;
-        for (const std::string& e : k->events) ev << QString::fromStdString(e);
-        st += " | " + ev.join("; ");
-    } else {
-        st += " | press Run or Next";
-    }
+    const IoFrame f = pos > 0 ? frames_[pos - 1] : ioInitialFrame(*result_);
+    cpuL_->setText(QString::fromStdString(f.cpuState));
+    devL_->setText(QString::fromStdString(f.deviceStatus));
+    doneL_->setText(QString("%1 of %2 data units").arg(f.transferred).arg(result_->params.units));
+    leftL_->setText(QString("%1 data unit(s)").arg(f.remaining));
+    busL_->setText(QString::fromStdString(f.busActivity));
+    timeL_->setText(QString("%1 tick(s)").arg(pos));
+    explain_->setText(QString::fromStdString(f.explanation));
+    QString st = QString("%1 | t = %2 of %3 | %4").arg(ioModeName(result_->mode)).arg(pos).arg(result_->ticks.size())
+                     .arg(QString::fromStdString(f.explanation));
     if (pos == (int)result_->ticks.size())
-        st += QString(" | DONE: latency %1 ticks, useful %2, overhead %3, polls %4, interrupts %5")
+        st += QString(" | DONE: completion %1 ticks, useful CPU %2, I/O overhead %3, polls %4, interrupts %5")
                   .arg(result_->m.completion).arg(result_->m.useful).arg(result_->m.overhead()).arg(result_->m.polls).arg(result_->m.interrupts);
     header_->setStatus(st);
 }
@@ -234,8 +211,8 @@ void IoTab::fillComparison() {
     std::vector<const IoResult*> rs;
     for (const IoResult& r : compare_) rs.push_back(&r);
     cmpLanes_->setResults(rs, 0);
-    QStringList cols = {"Mode", "Latency (ticks)", "Window", "Useful", "Useful %", "Overhead", "Poll", "Copy", "ISR",
-                        "DMA setup+done", "Idle", "Stall", "Polls", "Interrupts", "Units", "Units / tick"};
+    QStringList cols = {"Mode", "Completion time", "CPU useful work", "CPU I/O overhead", "Polling checks", "Interrupts",
+                        "CPU utilization"};
     cmpTable_->setColumnCount(cols.size());
     cmpTable_->setHorizontalHeaderLabels(cols);
     cmpTable_->setRowCount((int)compare_.size());
@@ -243,12 +220,9 @@ void IoTab::fillComparison() {
     std::vector<std::vector<double>> vals(3);
     for (int i = 0; i < (int)compare_.size(); ++i) {
         const IoMetrics& m = compare_[i].m;
-        QStringList c = {ioModeName(compare_[i].mode), QString::number(m.completion), QString::number(m.window),
-                         QString::number(m.useful), QString::number(m.usefulPct(), 'f', 1), QString::number(m.overhead()),
-                         QString::number(m.poll), QString::number(m.copy), QString::number(m.isr),
-                         QString::number(m.setup + m.dmaComplete), QString::number(m.idle), QString::number(m.stall),
-                         QString::number(m.polls), QString::number(m.interrupts), QString::number(m.transferred),
-                         QString::number(m.throughput(), 'f', 3)};
+        QStringList c = {ioModeName(compare_[i].mode), QString("%1 ticks").arg(m.completion), QString("%1 ticks").arg(m.useful),
+                         QString("%1 ticks").arg(m.overhead()), QString::number(m.polls), QString::number(m.interrupts),
+                         QString("%1 %").arg(m.usefulPct(), 0, 'f', 1)};
         for (int k = 0; k < c.size(); ++k) cmpTable_->setItem(i, k, ui::roItem(c[k]));
         cats << ioModeName(compare_[i].mode);
         vals[0].push_back(m.useful);
@@ -256,34 +230,64 @@ void IoTab::fillComparison() {
         vals[2].push_back(m.completion);
     }
     cmpTable_->resizeColumnsToContents();
-    cmpChart_->setData("Same workload, common window (ticks)", cats, {"useful CPU", "CPU overhead", "I/O latency"}, vals,
-                       {cpuActColor(CpuAct::Useful), cpuActColor(CpuAct::Copy), ui::semReady()});
+    cmpChart_->setData("Same workload (logical ticks)", cats, {"CPU useful work", "CPU I/O overhead", "completion time"}, vals,
+                       {iocol::cpu(), iocol::irq(), iocol::ok()});
+    if (compare_.empty()) { cmpNote_->clear(); return; }
+    const IoParams& p = compare_[0].params;
+    cmpNote_->setText(QString(
+        "<b>Assumptions</b> (identical for all three modes, from the loaded sample): %1 data units, the device produces one "
+        "every %2 ticks into a %3-unit buffer; the CPU copies a unit in %4 ticks, an interrupt handler takes %5 tick(s), "
+        "polling checks every %6 ticks; DMA setup %7 ticks, completion interrupt %8 tick(s), %9 DMA tick(s) per unit, "
+        "cycle stealing %10.<br><b>Completion time</b> = tick at which all data is in RAM and handled. "
+        "<b>CPU I/O overhead</b> = polling + copying + interrupt service + DMA setup / completion. "
+        "<b>CPU utilization</b> = useful-work ticks / common observation window of %11 ticks (the slowest mode). "
+        "Results are computed by the simulation and depend on the workload and these costs: DMA is not always the "
+        "fastest (try the Bulk sample with 1 data unit).")
+        .arg(p.units).arg(p.deviceInterval).arg(p.bufferCap).arg(p.copyCost).arg(p.isrCost).arg(p.pollInterval)
+        .arg(p.dmaSetup).arg(p.dmaComplete).arg(p.dmaRate).arg(p.cycleStealing ? "on" : "off").arg(compare_[0].m.window));
 }
 
-bool IoTab::loadPreset(int index) {
-    std::vector<IoPreset> v = ioPresets();
+void IoTab::compareModes() {
+    if (compare_.empty()) rebuild();
+    for (int i = 0; i < bottom_->count(); ++i)
+        if (bottom_->tabText(i) == "Compare modes") bottom_->setCurrentIndex(i);
+    if (!compare_.empty())
+        emit logMessage(QString("I/O comparison (%1 units): completion %2 / %3 / %4 ticks, useful CPU %5 / %6 / %7 (Polling / Interrupt / DMA)")
+                            .arg(compare_[0].params.units).arg(compare_[0].m.completion).arg(compare_[1].m.completion)
+                            .arg(compare_[2].m.completion).arg(compare_[0].m.useful).arg(compare_[1].m.useful).arg(compare_[2].m.useful));
+}
+
+bool IoTab::loadSample(int index) {
+    std::vector<IoPreset> v = ioSamples();
     if (index < 0 || index >= (int)v.size()) return false;
-    bool ok = setParams(v[index].params);
-    loading_ = true;
-    preset_->setCurrentIndex(index + 1);
-    loading_ = false;
-    if (ok) header_->setStatus(QString::fromStdString(v[index].description));
+    sample_ = index;
+    bool ok = setWorkload(v[index].params);
+    if (ok) header_->setStatus(QString::fromStdString(v[index].name + ": " + v[index].description));
     return ok;
 }
 
-bool IoTab::setParams(const IoParams& p) {
+bool IoTab::setWorkload(const IoParams& p) {
+    base_ = p;
     loading_ = true;
-    units_->setValue(p.units); interval_->setValue(p.deviceInterval); buffer_->setValue(p.bufferCap);
-    poll_->setValue(p.pollInterval); work_->setValue(p.cpuWork); copy_->setValue(p.copyCost); isr_->setValue(p.isrCost);
-    setup_->setValue(p.dmaSetup); complete_->setValue(p.dmaComplete); rate_->setValue(p.dmaRate);
-    steal_->setChecked(p.cycleStealing);
-    preset_->setCurrentIndex(0);
+    units_->setRange(1, std::max(16, p.units));
+    units_->setValue(p.units);
     loading_ = false;
     return rebuild();
 }
 
-void IoTab::setMode(IoMode m) { mode_->setCurrentIndex((int)m); }
+void IoTab::setMode(IoMode m) {
+    mode_ = m;
+    for (int i = 0; i < 3; ++i)
+        if (kModes[i] == m) modeGroup_->button(i)->setChecked(true);
+    rebuild();
+}
+
+void IoTab::setUnits(int n) { units_->setValue(n); }
 QString IoTab::statusText() const { return header_->status(); }
+QString IoTab::explanationText() const { return explain_->text(); }
+QString IoTab::inspectorText() const {
+    return QStringList{cpuL_->text(), devL_->text(), doneL_->text(), leftL_->text(), busL_->text(), timeL_->text()}.join("\n");
+}
 
 QString IoTab::reportText() const {
     if (compare_.empty()) return "(invalid parameters)\n";

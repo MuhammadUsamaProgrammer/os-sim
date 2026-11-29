@@ -173,6 +173,7 @@ void PlaybackBar::updateUi() {
     stop_->setEnabled(play || pos_ > 0);
     stepLabel_->setText(QString("Step %1 / %2").arg(pos_).arg(length_));
     speedLabel_->setText(QString("%1 ms").arg(speed_->value()));
+    if (play != lastPlaying_) { lastPlaying_ = play; emit playingChanged(play); }
 }
 
 // ================================================================ PseudoCodeView

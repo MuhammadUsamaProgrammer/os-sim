@@ -74,7 +74,7 @@ All seven objectives are met (see Section 7).
 | IPC | `core/ipc.cpp`: `IpcSim::apply()`; `apps/ossim_helper.cpp`: `demoShm()`, `demoMsg()`, `demoPipe()`, `demoFifo()` | shared memory, message queues (blocking / non-blocking), pipes / FIFOs with EOF rules |
 | Contiguous allocation, paging, segmentation | `core/memadv.cpp`: `runAllocation()`, `translatePaging()`, `translateSegment()`, `baseLimitCheck()` | First / Best / Worst Fit, coalescing, compaction, page tables, segment tables, traps |
 | Demand paging, thrashing | `core/memadv.cpp`: `runDemandPaging()` (uses `FramePool`), `runThrashing()`, `multiprogrammingCurve()` | page-fault steps, dirty write-back, working set, utilisation model |
-| Polling, interrupts, DMA | `core/iomodel.cpp`: `runIo()`, `compareIo()` | logical-tick bus model, pending IRQ queue, DMA setup / completion, cycle stealing |
+| Polling, interrupts, DMA | `core/iomodel.cpp`: `runIo()`, `compareIo()`; `core/ioanim.cpp`: `ioFrames()` | logical-tick bus model, pending IRQ queue, DMA setup / completion, cycle stealing; animation packets derived from the engine trace |
 | Threading models | `core/threads.cpp`: `runThreads()`; `apps/ossim_helper.cpp`: `demoThreads()` | Many-to-One, One-to-One, Many-to-Many; real `pthread_create` / `pthread_join` with arguments and results |
 | Process system calls (Lab Journal 06) | `core/syslab.cpp`: `SysLab::doUser()` (`Builtin::Fork`, `Wait`, `Waitpid`, `Sleep`, `Exit`, `Exec*`), `Exec::terminate()`, `Exec::reap()`, `SysLab::doSystem()` | simulated `fork()` clones the whole execution context (PC, stack, variables) with return values child 0 / parent PID; `wait()` blocks and reaps zombies; `exit()` keeps the encoded status; orphans re-parented to init / subreaper; `exec` replaces the image, same PID; simulated clock |
 
@@ -437,6 +437,7 @@ the others finish. Without auto-recover the run stops in the deadlock. The logs 
 |---|---|---|
 | `test_disk` | 487 | FCFS 640, SSTF 236, SCAN 331, C-SCAN 382, LOOK 299, C-LOOK 322 with the exact service orders; reverse direction (SCAN 236, LOOK 208, C-SCAN 386, C-LOOK 326); duplicates, head / boundary requests, one side, single / empty queue, ties; 50 random workloads serviced exactly once |
 | `test_procmgmt` | 62 | reference event sequence; queue / state invariants after every event; finish times equal `runScheduler()` for all 6 policies; idle CPU; tree; every refused transition; branch after Prev |
+| `test_ioanim` | 50 | animation script: legal packet routes per mode (DMA data never via the CPU), each unit reaches RAM once in order, buffer / RAM = engine state, poll replies = device status, one IRQ delivery per interrupt, 3 samples x 3 modes x 1-16 units |
 | `test_io` | 49 | hand-traced CPU sequences `PUPUPCPC`, `UUUICUIC`, `SSUUUUUD` (latency 8 each); exact transfer; accounting; small vs bulk; slow device; cycle stealing; back-pressure |
 | `test_memadv` | 108 | 426 fails with First / Worst Fit, fits with Best Fit; coalescing; compaction; internal waste; 2500 -> 5572; traps; segmentation 4250 / fault; demand paging 10 / 9 / 7 and identical frames to `runPageReplacement`; write-back; swapping; thrashing 20 vs 4 faults |
 | `test_ipc` | 52 | HELLO; FIFO order; capacity; blocking vs non-blocking; wake-ups; EOF / EPIPE; removal; replay |

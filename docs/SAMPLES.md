@@ -3,7 +3,7 @@
 Every module and sub-module of OS-Sim has a prominent **Load Sample** button at the top of its
 configuration panel. It opens the samples of *that* module only, grouped into categories. Loading a
 sample fills the inputs (and clears old results); it never starts the simulation unless you choose
-**Load && Run** in the *Browse samples* dialog. 171 samples in 25 modules (Processes > System Call Laboratory and Storage & Files > File Recovery use their own buttons - six simulations and three scenarios - as the selector, so those two pages have no extra Load Sample button).
+**Load && Run** in the *Browse samples* dialog. 167 samples in 25 modules (Processes > System Call Laboratory and Storage & Files > File Recovery use their own buttons - six simulations and three scenarios - as the selector, so those two pages have no extra Load Sample button).
 
 ## Load Sample vs Load File
 
@@ -281,19 +281,13 @@ IPC [ipc] - 8 sample(s)
     - Anonymous pipe: short string, then EOF  (Pipe (anonymous))
     - Pipe full: the writer blocks (modelled capacity 8)  (Pipe (anonymous))
     - Empty pipe with an open writer: read blocks, it is not EOF  (Pipe (anonymous))
-I/O [io] - 7 sample(s)
+I/O [io] - 3 sample(s)
   Basic Examples
-    - Basic (4 units, device every 3 ticks)  (Polling / Interrupt / DMA)
+    - Basic Data Transfer  (Polling / Interrupt / DMA)
   Special Cases
-    - Small transfer (1 unit)  (Polling / Interrupt / DMA)
-    - Slow device (ready every 10 ticks)  (Polling / Interrupt / DMA)
+    - Slow Device  (Polling / Interrupt / DMA)
   Advanced Scenarios
-    - Bulk transfer (32 units, fast device)  (Polling / Interrupt / DMA)
-    - DMA with cycle stealing  (Polling / Interrupt / DMA)
-  Course Examples
-    - Hand-traced example (2 units)  (Polling / Interrupt / DMA)
-  Algorithm-Specific Examples
-    - Algorithm comparison (basic workload)  (Compare all three)
+    - Bulk Data Transfer  (Polling / Interrupt / DMA)
 Disk [disk] - 16 sample(s)
   Course Examples
     - Textbook reference (head 53, higher)  (any algorithm)

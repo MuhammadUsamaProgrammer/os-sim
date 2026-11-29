@@ -59,6 +59,7 @@ signals:
     void positionChanged(int pos, bool forward);   // forward = moved by exactly +1 (animate)
     void resetRequested();                         // owner rebuilds the trace from its inputs
     void finished();                               // playback reached the last step
+    void playingChanged(bool playing);             // the timer started / stopped (views freeze their motion)
 
 protected:
     void resizeEvent(QResizeEvent* e) override;   // one row when wide, two rows when narrow
@@ -68,7 +69,7 @@ private:
     QBoxLayout* outer_;
     QWidget *buttons_, *scrubRow_;
     int length_ = 0, pos_ = 0;
-    bool paused_ = false;
+    bool paused_ = false, lastPlaying_ = false;
     QTimer* timer_;
     QPushButton *run_, *pause_, *prev_, *next_, *stop_, *reset_;
     QSlider *scrub_, *speed_;

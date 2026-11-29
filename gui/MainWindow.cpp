@@ -35,6 +35,7 @@
 #include "DiskTab.h"
 #include "ProcessTab.h"
 #include "IoTab.h"
+#include "IoViews.h"
 #include "MemAdvTab.h"
 #include "IpcTab.h"
 #include "ThreadsTab.h"
@@ -1047,15 +1048,16 @@ int MainWindow::runSelfTest() {
         stCheck(waitFor([&] { return !proc_->demoRunning(); }, 4000), "process live demo: Stop ends it");
     }
 
-    // ---- Phase 2, M5: I/O management
+    // ---- Phase 2, M5: I/O management (simplified, animated page)
     showTab(io_);
-    stCheck(io_->loadPreset(5), "io: hand-traced preset");
     {
         auto seq = [](const IoResult& r) {
             QString s;
             for (const IoTick& k : r.ticks) s += QString(cpuActName(k.cpu)).left(1);
             return s;
         };
+        // hand-traced 2-unit workload of test_io (internal; the page only offers the three samples)
+        stCheck(io_->setWorkload(ioPresets()[5].params), "io: hand-traced workload");
         const auto& c = io_->comparison();
         stCheck(c.size() == 3 && c[0].m.completion == 8 && c[1].m.completion == 8 && c[2].m.completion == 8,
                 "io: all three modes complete at t=8");
@@ -1064,20 +1066,117 @@ int MainWindow::runSelfTest() {
         io_->setMode(IoMode::Interrupt);
         stCheck(io_->result() && seq(*io_->result()) == "UUUICUIC", "io: interrupt CPU sequence U U U I C U I C");
     }
-    for (int i = 0; i < 4; ++i) io_->playback()->next();
+    stCheck(io_->loadSample(0) && io_->result() && io_->result()->params.units == 4 && io_->frames().size() == io_->result()->ticks.size(),
+            "io: Basic Data Transfer sample, 4 data units, one animation frame per tick");
+    // every mode: the packet routes come from the engine and follow the mode's data path
+    for (IoMode m : {IoMode::Polling, IoMode::Interrupt, IoMode::DMA}) {
+        io_->setMode(m);
+        bool routes = !io_->frames().empty(), ram = true;
+        int toRam = 0;
+        for (const IoFrame& f : io_->frames())
+            for (const IoPacket& pk : f.packets) {
+                bool viaCpu = std::find(pk.path.begin(), pk.path.end(), IoNode::CPU) != pk.path.end();
+                if (pk.kind == PacketKind::Data && m == IoMode::DMA && viaCpu) routes = false;
+                if (m == IoMode::Polling && (pk.kind == PacketKind::Irq || pk.kind == PacketKind::DmaCommand)) routes = false;
+                if (m != IoMode::Polling && (pk.kind == PacketKind::PollRequest || pk.kind == PacketKind::PollReply)) routes = false;
+                if (pk.kind == PacketKind::Data && pk.path.back() == IoNode::RAM && pk.p1 >= 1.0) ++toRam;
+            }
+        for (size_t i = 0; i < io_->frames().size(); ++i)
+            ram = ram && (int)io_->frames()[i].ramUnits.size() == io_->result()->ticks[i].ram
+                      && (int)io_->frames()[i].bufferUnits.size() == io_->result()->ticks[i].buffer;
+        stCheck(routes && toRam == 4, QString("io %1: packets follow the mode's path, 4 units reach RAM").arg(ioModeName(m)));
+        stCheck(ram, QString("io %1: RAM and controller buffer match the engine state").arg(ioModeName(m)));
+    }
+    // polling: request and reply animate; pause freezes the motion; resume continues it
+    io_->setMode(IoMode::Polling);
+    io_->playback()->setIntervalMs(900);
+    io_->playback()->next();
+    waitFor([] { return false; }, 120);
+    stCheck(io_->view()->animating() && io_->view()->visiblePackets() >= 1 && io_->inspectorText().startsWith("Checking device"),
+            "io polling: the status check animates (CPU 'Checking device')");
+    shot(this, "io_polling");
+    io_->playback()->run();
+    waitFor([&] { return io_->view()->animating(); }, 2000);
+    io_->playback()->pause();
+    double ph = io_->view()->phase();
+    int at = io_->playback()->position();
+    waitFor([] { return false; }, 200);
+    stCheck(io_->view()->frozen() && io_->view()->phase() == ph && io_->playback()->position() == at,
+            "io: Pause freezes the logical step and the packet motion");
+    io_->playback()->togglePause();
+    stCheck(!io_->view()->frozen() && io_->playback()->playing(), "io: Resume continues the motion");
+    io_->playback()->pause();
+    // Previous restores the snapshot exactly
+    io_->playback()->setPosition(6);
+    QString snap = io_->inspectorText() + io_->explanationText();
+    io_->playback()->next();
+    io_->playback()->prev();
+    stCheck(io_->playback()->position() == 6 && io_->inspectorText() + io_->explanationText() == snap && !io_->view()->animating(),
+            "io: Previous restores the earlier snapshot");
+    // interrupt mode: IRQ pulse, no polling
+    io_->setMode(IoMode::Interrupt);
+    stCheck(io_->playback()->position() == 0 && !io_->view()->animating() && io_->view()->visiblePackets() == 0,
+            "io: changing the mode resets the simulation (no stale animation)");
+    io_->playback()->setPosition(3);
+    io_->playback()->next();                          // tick 3: D1 produced, IRQ raised and serviced
+    waitFor([] { return false; }, 450);
+    stCheck(io_->inspectorText().startsWith("Interrupt service") && io_->view()->visiblePackets() >= 1,
+            "io interrupt: the IRQ travels to the CPU (Interrupt service)");
     shot(this, "io_interrupt");
+    // DMA: play to the end at a fast speed; results do not depend on the speed
     io_->setMode(IoMode::DMA);
+    const IoResult before = *io_->result();
     io_->playback()->setIntervalMs(60);
     io_->playback()->run();
-    stCheck(waitFor([&] { return io_->playback()->position() == io_->playback()->length(); }, 5000) &&
-            io_->statusText().contains("DONE: latency 8"), "io: DMA playback to the end, latency 8");
-    io_->playback()->prev();
-    stCheck(io_->playback()->position() == io_->playback()->length() - 1, "io: prev after the end");
-    for (int p = 0; p < 6; ++p) stCheck(io_->loadPreset(p), QString("io preset %1").arg(p + 1));
-    io_->loadPreset(2);
-    stCheck(io_->comparison().size() == 3 && io_->comparison()[2].m.useful > io_->comparison()[1].m.useful,
-            "io: bulk transfer, DMA leaves more useful CPU work than interrupts");
+    stCheck(waitFor([&] { return io_->playback()->position() == io_->playback()->length(); }, 6000) &&
+            io_->statusText().contains("DONE: completion 14 ticks"), "io: DMA playback to the end, completion 14 ticks");
+    waitFor([&] { return !io_->view()->animating(); }, 1000);
+    stCheck(io_->frames().back().ramUnits.size() == 4 && io_->inspectorText().contains("4 of 4"), "io DMA: RAM holds D1..D4 at the end");
+    shot(this, "io_dma");
+    io_->playback()->setIntervalMs(1400);
+    io_->rebuild();
+    stCheck(io_->result()->m.completion == before.m.completion && io_->result()->m.useful == before.m.useful &&
+            io_->result()->ticks.size() == before.ticks.size(), "io: animation speed does not change the results");
+    // repeated runs never add animation objects or timers
+    int objs = io_->findChildren<QObject*>().size();
+    for (int i = 0; i < 4; ++i) { io_->rebuild(); io_->playback()->next(); io_->playback()->setPosition(0); }
+    stCheck(io_->findChildren<QObject*>().size() == objs, "io: repeated runs do not duplicate animation objects or timers");
+    // hiding the module pauses playback and keeps the state
+    io_->playback()->setIntervalMs(600);
+    io_->playback()->setPosition(2);
+    io_->playback()->run();
+    int hidPos = io_->playback()->position();
+    modules_->setVisible("io", false);
+    stCheck(!io_->playback()->playing() && io_->playback()->position() >= hidPos, "io: hiding the module pauses playback");
+    int keep = io_->playback()->position();
+    modules_->setVisible("io", true);
+    showTab(io_);
+    stCheck(io_->playback()->position() == keep && !io_->playback()->playing(), "io: restored module keeps its state, no auto-resume");
+    // units and samples
+    io_->setUnits(8);
+    stCheck(io_->result()->params.units == 8 && io_->frames().back().ramUnits.size() == 8, "io: 8 data units all reach RAM");
+    stCheck(io_->loadSample(1) && io_->comparison().size() == 3 && io_->comparison()[0].m.polls >= 10 && io_->comparison()[1].m.polls == 0,
+            "io: Slow Device sample, polling wastes many checks");
+    stCheck(io_->loadSample(2) && io_->comparison()[2].m.useful > io_->comparison()[1].m.useful && io_->comparison()[2].m.stall > 0,
+            "io: Bulk sample, DMA leaves more useful CPU work and steals bus cycles");
+    io_->compareModes();
     shot(this, "io_bulk_dma");
+    // packets in mid-flight (OSSIM_SHOTS only): one frame per mode, grabbed halfway through a tick
+    if (!qEnvironmentVariable("OSSIM_SHOTS").isEmpty()) {
+        io_->loadSample(0);
+        const std::pair<IoMode, int> mids[3] = {{IoMode::Polling, 5}, {IoMode::Interrupt, 6}, {IoMode::DMA, 3}};
+        for (auto [m, tick] : mids) {
+            io_->setMode(m);
+            io_->playback()->setIntervalMs(1500);
+            io_->playback()->setPosition(tick);
+            io_->playback()->next();
+            waitFor([&] { return io_->view()->phase() >= 0.5; }, 2000);
+            io_->playback()->pause();
+            grab().save(qEnvironmentVariable("OSSIM_SHOTS") + QString("/io_moving_%1.png").arg((int)m));
+            waitFor([&] { return !io_->view()->animating(); }, 2000);
+        }
+        io_->loadSample(0);
+    }
 
     // ---- Phase 2, M4: Advanced memory
     showTab(memArea_);
@@ -1699,7 +1798,10 @@ int MainWindow::runSelfTest() {
         showTab(ipc_);
         for (int i = 0; i < 8; ++i) { ipc_->loadPreset(i); auditNow(QString("IPC preset %1").arg(i)); }
         showTab(io_);
-        for (int i = 0; i < 6; ++i) { io_->loadPreset(i); auditNow(QString("I/O preset %1").arg(i)); }
+        for (int i = 0; i < 3; ++i) {
+            io_->loadSample(i);
+            for (IoMode m : {IoMode::Polling, IoMode::Interrupt, IoMode::DMA}) { io_->setMode(m); auditNow(QString("I/O sample %1, %2").arg(i).arg(ioModeName(m))); }
+        }
         showTab(disk_);
         for (int i = 0; i < 7; ++i) { disk_->loadPreset(i); auditNow(QString("Disk preset %1").arg(i)); }
         showTab(threads_);
@@ -1752,7 +1854,7 @@ int MainWindow::runSelfTest() {
     setDarkTheme(true);
     stCheck(ui::darkTheme() && darkAction_->isChecked(), "switch to dark theme");
     // Phase 2 tabs in the dark theme and at the minimum window size (screenshots for inspection)
-    io_->loadPreset(0);
+    io_->loadSample(0);
     io_->playback()->setPosition(4);
     showTab(io_);
     shot(this, "dark_io");

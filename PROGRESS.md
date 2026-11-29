@@ -447,6 +447,25 @@ Status: done. Baseline before the change (commit f1adcfb): 0 warnings, ctest 21/
   unchanged and passing); `--selftest` exit 0 (668 PASS, Storage section rewritten: 38 checks); `--layout-report
   1366x768,1024x768,910x480`: 0 problems (File Management minimum width 674 px, two-row toolbar).
 
+## I/O Management simplified (animated packets)
+- Changed: the I/O page now has only: mode (Polling / Interrupt / DMA segmented buttons), number of data units
+  (1-16, default 4), Load Sample (3 samples: Basic Data Transfer, Slow Device, Bulk Data Transfer), Compare Modes,
+  and Run / Pause-Resume / Prev / Next / Reset / speed (Stop hidden). Removed from the GUI: every timing-cost spin
+  box, the cycle-stealing checkbox, the preset combo, the register table and the pseudocode panel (the values live in
+  the samples, listed in docs/PHASE2_MODULES.md and on the comparison page as "Assumptions").
+- New pure module `core/ioanim.*`: `ioFrames()` derives moving packets (D1..Dn, Status? / READY / BUSY, IRQ, DMA
+  Setup / DONE), state labels, one explanation per tick and the buffer / RAM contents from the unchanged `runIo()`
+  trace. New `IoSystemView`: seven components (unused ones muted), packets interpolated along bus / IRQ routes,
+  RAM and buffer fill on arrival, bus owner colour. Pause freezes the motion (`PlaybackBar::playingChanged`, new
+  signal). The inspector shows six values plus one explanation. Bottom panel: Timeline, Event log, Compare modes
+  (lanes, 6-metric table, bar chart, assumptions).
+- `core/iomodel.*` and `test_io` are unchanged. The I/O samples went from 7 to 3 (167 samples in total).
+- Run: `./build/gui/ossim` -> I/O -> choose a mode -> Run; tests `./build/tests/test_ioanim`.
+- Tests (clean build `rm -rf build`): 0 warnings; ctest 28/28 (new `test_ioanim: 50 checks, 0 failures`; `test_io:
+  49 checks, 0 failures`); `--selftest` exit 0 (680 PASS, 26 I/O checks: routes per mode, RAM / buffer = engine,
+  pause / resume / prev / mode reset, speed independence, no duplicated objects, module hiding, samples);
+  ASan/UBSan build: self-test exit 0, no reports; `--layout-report 1366x768,1024x768,910x480`: 0 problems.
+
 ## Definition of done
 - [x] Clean build with zero warnings, all tests green.
 - [x] Every number of the project spec Section 6 is asserted in a test and passes.
@@ -463,6 +482,7 @@ Status: done. Baseline before the change (commit f1adcfb): 0 warnings, ctest 21/
 - [x] Load Sample in every module page (24), File menu integration, embedded samples; self-test and `gui_samples_anywhere` pass.
 - [x] System Call Laboratory: exactly six animated simulations; `test_syslab`, self-test "syscall lab", layout report pass.
 - [x] Storage & Files simplified: four visual pages; `test_fsanim`, `test_vfs`, self-test Storage section, layout report pass.
+- [x] I/O Management simplified: three animated modes, three samples, Compare Modes; `test_io`, `test_ioanim`, self-test I/O section, layout report pass.
 
 ## Still to do by the student
 - Take the screenshots listed in `docs/screenshots/README.md`.

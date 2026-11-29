@@ -20,7 +20,7 @@ Start the app with `cd build && ./gui/ossim` and maximise the window.
 | 13 | `13_disk_scan.png` | Disk tab, File > Load sample > disk_reference.txt, algorithm SCAN, **Next** x4: platter + seek graph. Then the *Compare all six* page. |
 | 14 | `14_process_lifecycle.png` | Processes tab, reference preset, step to t=2 (P2 in WAITING, P3 dispatched), PCB of P2 selected. |
 | 15 | `15_process_zombie.png` | Processes tab, *Live Linux demo* page, demo `zombie`, Start: the Z state line and the reaping. |
-| 16 | `16_io_compare.png` | I/O tab, hand-traced preset, *Compare the three modes* page (aligned lanes + table). |
+| 16 | `16_io_compare.png` | I/O tab, Basic Data Transfer sample, DMA mode: press Next 4 times (D1 travels straight to RAM), then press **Compare Modes** (aligned lanes + table + chart). |
 | 17 | `17_memory_allocation.png` | Memory > Allocation & Fragmentation, textbook preset, step 4: P4 fails with First / Worst Fit. |
 | 18 | `18_memory_paging.png` | Memory > Paging & Address Translation, reference preset, last step: 2500 -> 5572. |
 | 19 | `19_ipc_pipe.png` | IPC tab, preset *Anonymous pipe*, step 4 (partial read, bytes left in the pipe). |

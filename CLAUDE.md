@@ -541,6 +541,18 @@ from bytes (`analyse()`); no disk-geometry, strategy, descriptor, trace, chown /
 samples stay small (2 / 3 / 4) and File Recovery's three scenario buttons are its only selector (`ownSelector()`);
 samples never replace the shared disk without confirmation. Tests: `test_fsanim`, `test_vfs`, self-test Storage section.
 
+## 19. I/O Management simplified (implemented)
+
+Documentation: `docs/PHASE2_MODULES.md` (M5, "The simplified page"). Files: `core/ioanim.*` (pure animation script
+derived from the `runIo()` trace, plus `ioSamples()`), `gui/IoTab.*`, `gui/IoViews.*` (`IoSystemView`, `IoTimeline`),
+`tests/test_ioanim.cpp`. Rules: keep `core/iomodel.*` and `test_io` unchanged (engine); the page offers only the
+mode (Polling / Interrupt / DMA), the number of data units (1-16, default 4), Load Sample (exactly three samples:
+Basic Data Transfer, Slow Device, Bulk Data Transfer), Compare Modes and Run / Pause-Resume / Prev / Next / Reset /
+speed (Stop hidden); every timing cost comes from the sample (no cost, register or cycle-stealing controls, no preset
+combo, no pseudocode panel); every packet comes from `ioFrames()` (DMA data never passes through the CPU, polling uses
+no IRQ / DMA); Pause freezes the in-tick motion via `PlaybackBar::playingChanged`; the speed never changes results.
+Tests: `test_ioanim`, self-test I/O section.
+
 ## 8. Definition of done
 
 - [ ] `rm -rf build && mkdir build && cd build && cmake .. && make -j2 && ctest --output-on-failure` passes with **zero warnings** (`-Wall -Wextra`) and all tests green.
@@ -564,6 +576,8 @@ samples never replace the shared disk without confirmation. Tests: `test_fsanim`
       "syscall lab" pass, `--layout-report` shows 0 problems, `docs/SYSCALL_LAB.md` is accurate.
 - [ ] Storage & Files: the four simplified pages work, `test_fsanim` and `test_vfs` pass, the self-test Storage
       section passes, `--layout-report` shows 0 problems, `docs/STORAGE.md` is accurate.
+- [ ] I/O Management: three modes animated from the engine, three samples, Compare Modes; `test_io`, `test_ioanim` and
+      the self-test I/O section pass, `--layout-report` shows 0 problems.
 
 ---
 

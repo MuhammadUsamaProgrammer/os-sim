@@ -51,6 +51,7 @@
 #include "disk.h"
 #include "io_formats.h"
 #include "heap.h"
+#include "ioanim.h"
 #include "iomodel.h"
 #include "ipc.h"
 #include "jobctl.h"
@@ -387,18 +388,14 @@ void MainWindow::registerSamples() {
         }
     }
     {
-        std::vector<IoPreset> v = ioPresets();
-        for (int i = 0; i < (int)v.size(); ++i) {
-            QString n = q(v[i].name);
-            const char* c = n.startsWith("Hand") ? kCourse : n.startsWith("Basic") ? kBasic
-                          : (n.startsWith("Small") || n.startsWith("Slow")) ? kSpecial : kAdv;
-            reg(B("io", QString("preset-%1").arg(i), n, q(v[i].description)).cat(c).mode("Polling / Interrupt / DMA")
-                    .params(QString("%1 unit(s), device ready every %2 ticks").arg(v[i].params.units).arg(v[i].params.deviceInterval))
-                    .load([this, i] { return io_->loadPreset(i); }));
-        }
-        reg(B("io", "compare", "Algorithm comparison (basic workload)", "The basic workload; the comparison table shows CPU ticks "
-              "spent on I/O, useful work and completion time for polling, interrupts and DMA.").cat(kAlgo).mode("Compare all three")
-                .load([this] { return io_->loadPreset(0); }));
+        // Three generic samples (core/ioanim.h); each one sets every internal timing cost.
+        std::vector<IoPreset> v = ioSamples();
+        const char* ids[3] = {"basic", "slow", "bulk"};
+        const char* cats[3] = {kBasic, kSpecial, kAdv};
+        for (int i = 0; i < (int)v.size() && i < 3; ++i)
+            reg(B("io", ids[i], q(v[i].name), q(v[i].description)).cat(cats[i]).mode("Polling / Interrupt / DMA")
+                    .params(QString("%1 data unit(s), device ready every %2 tick(s)").arg(v[i].params.units).arg(v[i].params.deviceInterval))
+                    .load([this, i] { return io_->loadSample(i); }));
     }
 
     // ---------------------------------------------------------------- Disk
