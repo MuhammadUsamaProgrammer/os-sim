@@ -1,5 +1,6 @@
 // console_main.cpp - console demo of OS-Sim (executable ossim_console).
-// Usage: ossim_console [all | sched [file.csv] [quantum] | memory [refs|file] [frames] | deadlock [banker.txt] [detect.txt]\n                      | engine [file.csv] [fcfs|sjf|srtf|ljf|lrtf|rr|prio|prio-p] [quantum] [--real] | sync [--real]]
+// Usage: ossim_console [all | sched [file.csv] [quantum] | memory [refs|file] [frames] | deadlock [banker.txt] [detect.txt]\n                      | engine [file.csv] [fcfs|sjf|srtf|ljf|lrtf|rr|prio|prio-p] [quantum] [--real] | sync [--real]
+//                      | syscall [sample-id | file.c] [--events] [--policy parent|child|rr|seed=N]]
 // With no arguments it runs every demo on the sample files.
 #include <cstdio>
 #include <iostream>
@@ -11,6 +12,7 @@
 #include "engine.h"
 #include "sync.h"
 #include "sync_demo.h"
+#include "syslab.h"
 
 // Prints a text Gantt chart such as |P1......|P2..| with a time ruler.
 static void printGantt(const SchedResult& r) {
@@ -181,6 +183,54 @@ static void demoSync(bool real) {
     }
 }
 
+// System Call Laboratory: runs one built-in Lab Journal 06 sample (or a C file in the supported
+// subset) in the deterministic interpreter and prints the simulated terminal (and the events).
+static void demoSyscall(const std::vector<std::string>& args) {
+    using namespace syslab;
+    bool events = false;
+    std::string what, policy;
+    for (const std::string& a : args) {
+        if (a == "--events") events = true;
+        else if (a.rfind("--policy=", 0) == 0) policy = a.substr(9);
+        else what = a;
+    }
+    std::vector<Config> runs;
+    std::vector<std::string> titles;
+    if (what.empty() || what == "all") {
+        for (const LabSample& s : labSamples()) { runs.push_back(sampleConfig(s)); titles.push_back(s.title); }
+    } else if (const LabSample* s = findLabSample(what)) {
+        runs.push_back(sampleConfig(*s));
+        titles.push_back(s->title);
+    } else {
+        Config c;
+        c.source = readTextFile(what);
+        std::string base = what.substr(what.find_last_of('/') + 1);
+        c.programName = base.substr(0, base.find('.'));
+        runs.push_back(c);
+        titles.push_back(what);
+    }
+    for (size_t i = 0; i < runs.size(); ++i) {
+        Config c = runs[i];
+        if (policy == "parent") c.policy = Policy::ParentFirst;
+        else if (policy == "child") c.policy = Policy::ChildFirst;
+        else if (policy == "rr") c.policy = Policy::RoundRobin;
+        else if (policy.rfind("seed=", 0) == 0) { c.policy = Policy::Seeded; c.seed = (unsigned)std::stoul(policy.substr(5)); }
+        SysLab lab(c);
+        lab.runToEnd();
+        const State& st = lab.state();
+        std::cout << "=== " << titles[i] << "  [" << policyName(c.policy) << "]\n";
+        std::cout << lab.terminalText(lab.length()) << "\n";
+        if (events)
+            for (const Event& e : lab.events())
+                std::printf("  #%-4d t=%6lld ms  PID %-6d %-16s %s\n", e.step, e.timeMs, e.pid, evName(e.kind), e.text.c_str());
+        std::printf("  steps %d, instructions %d, processes created %d (children %d), forks ok/failed %d/%d, reaped %d, "
+                    "re-parented %d, exec ok/failed %d/%d, time %.3f s%s%s\n\n",
+                    lab.length(), st.stats.instructions, st.stats.created, st.stats.childrenCreated, st.stats.forkOk, st.stats.forkFail,
+                    st.stats.reaped, st.stats.reparented, st.stats.execOk, st.stats.execFail, st.timeMs / 1000.0,
+                    st.halted ? "  HALTED: " : "", st.halted ? st.haltReason.c_str() : "");
+    }
+}
+
 int main(int argc, char** argv) {
     std::string cmd = argc > 1 ? argv[1] : "all";
     try {
@@ -209,13 +259,15 @@ int main(int argc, char** argv) {
                        pos.size() > 2 ? std::stoi(pos[2]) : 4, real);
         } else if (cmd == "sync") {
             demoSync(argc > 2 && std::string(argv[2]) == "--real");
+        } else if (cmd == "syscall") {
+            demoSyscall(std::vector<std::string>(argv + 2, argv + argc));
         } else if (cmd == "all") {
             for (const char* f : {"samples/processes_fcfs.csv", "samples/processes_srtf.csv",
                                   "samples/processes_priority.csv"}) demoScheduling(f, 4);
             demoMemory(readTextFile("samples/refstring_standard.txt"), 3);
             demoDeadlock("samples/banker_sample.txt", "samples/deadlock_sample.txt");
         } else {
-            std::cerr << "usage: ossim_console [all | sched [file.csv] [quantum] | memory [refs|file] [frames] | deadlock [banker.txt] [detect.txt]\n                      | engine [file.csv] [fcfs|sjf|srtf|ljf|lrtf|rr|prio|prio-p] [quantum] [--real] | sync [--real]]\n";
+            std::cerr << "usage: ossim_console [all | sched [file.csv] [quantum] | memory [refs|file] [frames] | deadlock [banker.txt] [detect.txt]\n                      | engine [file.csv] [fcfs|sjf|srtf|ljf|lrtf|rr|prio|prio-p] [quantum] [--real] | sync [--real]\n                      | syscall [sample-id | file.c] [--events] [--policy=parent|child|rr|seed=N]]\n";
             return 2;
         }
     } catch (const std::exception& e) {
