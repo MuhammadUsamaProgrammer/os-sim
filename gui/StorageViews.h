@@ -1,43 +1,35 @@
-// StorageViews.h - QPainter view of the virtual disk of core/vfs.h (display only).
-//   DiskGridView: one cell per block, coloured by kind (metadata / index / data per inode / free),
-//   free blocks that still hold old bytes are tinted; the selected file shows its logical block
-//   numbers plus its strategy structure (next-pointer arrows for linked allocation, index lines
-//   for indexed allocation); recovery evidence is drawn as green (intact) / red (overwritten)
-//   frames. Blocks whose generation changed since the last update flash briefly (real change).
+// StorageViews.h - QPainter views of Storage & Files (display only).
+//   BlockAnimView: the disk as a grid of blocks for File Allocation and File Recovery. It shows one
+//   animation step of core/fsanim.h (cell states, labels, pointer / index arrows, the block the step
+//   is about). Colours change smoothly from the previous step (the animation only shows real model
+//   steps); a legend explains every colour with text.
 #pragma once
 #include <QVariantAnimation>
 #include <QWidget>
-#include <map>
+#include <utility>
 #include <vector>
+#include "fsanim.h"
 
-class VirtualFs;
+QColor cellColor(Cell c);
+QString cellName(Cell c);
 
-class DiskGridView : public QWidget {
+class BlockAnimView : public QWidget {
     Q_OBJECT
 public:
-    explicit DiskGridView(QWidget* parent = nullptr);
-    void setFs(const VirtualFs* fs);              // nullptr = empty; call refresh() after changes
-    void refresh();                               // repaint and flash changed blocks
-    void setHighlight(int inode);                 // -1 = none
-    void setEvidence(const std::map<int, bool>& intactByBlock);   // block -> intact?
-    void setTitle(const QString& t) { title_ = t; update(); }
-    int blockAt(const QPoint& p) const;
-    QSize sizeHint() const override { return QSize(460, 280); }
-    QSize minimumSizeHint() const override { return QSize(200, 140); }
-signals:
-    void blockClicked(int block);
+    explicit BlockAnimView(QWidget* parent = nullptr);
+    void setLegend(const std::vector<Cell>& cells);       // which colours the legend explains
+    void setStep(const FsAnimStep* s, bool animate, int animMs);
+    void clear();
+    QSize sizeHint() const override { return {520, 340}; }
+    QSize minimumSizeHint() const override { return {200, 150}; }
 protected:
     void paintEvent(QPaintEvent*) override;
-    void mousePressEvent(QMouseEvent*) override;
 private:
-    QRectF cell(int b) const;
-    int cols() const;
-    const VirtualFs* fs_ = nullptr;
-    int highlight_ = -1;
-    std::map<int, bool> evidence_;
-    std::vector<int> lastGen_;
-    std::vector<bool> flash_;
-    double flashT_ = 0;
+    QRectF cell(int b, int n) const;
+    std::vector<Cell> legend_;
+    FsAnimStep cur_;
+    std::vector<QColor> from_;
+    bool has_ = false;
     QVariantAnimation anim_;
-    QString title_;
+    double t_ = 1;
 };

@@ -165,6 +165,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
     registerModules();
     registerSamples();                   // central sample catalogue (gui/SampleCatalog.cpp)
+    storage_->recovery()->setScenarioLoader([this](RecoveryScenario sc) {
+        return samples_->load(QString("storage.recovery/") + (sc == RecoveryScenario::FullyRecoverable ? "full" : sc == RecoveryScenario::PartiallyRecoverable ? "partial" : "unrecoverable"));
+    });
     syscalls_->setModeLoader([this](syslab::SimMode m) { return samples_->load("processes.syscalls/" + QString::fromStdString(syslab::simModeId(m))); });
     installSampleButtons();              // one Load Sample button per module page
     buildMenus();
@@ -1468,77 +1471,123 @@ int MainWindow::runSelfTest() {
         hl->loadPreset(0);
     }
 
-    // ---- Phase 3: Storage & Files (one shared virtual filesystem behind four child views)
+    // ---- Storage & Files: File Management, File Permissions, File Allocation, File Recovery
     {
         StorageArea* st = storage_;
         ExplorerPage* ex = st->explorer();
         showTab(ex);
-        stCheck(st->newDisk(64, 64, AllocStrategy::Indexed, true), "storage: new indexed sample disk");
+        stCheck(st->count() == 4 && st->tabText(0) == "File Management" && st->tabText(1) == "File Permissions" &&
+                st->tabText(2) == "File Allocation" && st->tabText(3) == "File Recovery", "storage: four sub-tabs with the simple names");
+        stCheck(st->newDisk(64, 64, AllocStrategy::Indexed, true), "storage: sample files on the shared disk");
+        ex->setUser(1000);
         ex->setCwd("/home/alice");
-        stCheck(ex->cwd() == "/home/alice" && st->fs().currentUser() == 1000, "storage explorer: enter /home/alice as alice");
-        stCheck(ex->apply("create", "/home/alice/selftest.txt", "hello").ok(), "storage explorer: create file");
-        stCheck(ex->apply("append", "/home/alice/selftest.txt", " world").ok() && st->fs().readFile("/home/alice/selftest.txt").data == "hello world",
-                "storage explorer: append and read back");
-        stCheck(ex->apply("link", "/home/alice/selftest.txt", "/tmp/selftest-link").ok() &&
-                st->fs().inode(st->fs().resolve("/tmp/selftest-link").value)->links == 2, "storage explorer: hard link shares the inode (link count 2)");
-        stCheck(ex->apply("mkdir", "/home/alice/sub").ok() && ex->apply("rename", "/home/alice/sub", "/home/alice/sub2").ok(), "storage explorer: mkdir + rename");
-        stCheck(ex->apply("read", "/tmp/loopA").err == FsErr::Loop, "storage explorer: symbolic link loop detected (ELOOP)");
-        int pid = st->fs().shellPid(1000);
-        FsResult o = ex->fdOp("open-rw", pid, "/home/alice/selftest.txt");
-        FsResult rd = ex->fdOp("read", pid, "5", o.value);
-        stCheck(o.ok() && rd.ok() && rd.data == "hello", "storage descriptors: open + read(5) = 'hello' (offset 5)");
-        int ino = st->fs().resolve("/tmp/selftest-link").value;
-        size_t delBefore = st->fs().deleted().size();
-        ex->apply("delete", "/home/alice/selftest.txt");
-        ex->apply("delete", "/tmp/selftest-link");
-        stCheck(st->fs().inode(ino) && st->fs().deleted().size() == delBefore, "storage: unlinking both names of an open file keeps the inode");
-        stCheck(ex->fdOp("close", pid, QString(), o.value).ok() && !st->fs().inode(ino) && st->fs().deleted().size() == delBefore + 1,
-                "storage: the last close releases the inode (deleted record created)");
-        shot(this, "storage_explorer");
+        stCheck(ex->cwd() == "/home/alice" && ex->itemCount() == 2, "file management: open alice's folder (2 files)");
+        stCheck(ex->newFile("diary.txt", "day 1").ok() && ex->lastChange() == "created:diary.txt" && ex->itemCount() == 3,
+                "file management: New File appears highlighted in the list");
+        stCheck(ex->newFolder("photos").ok() && ex->lastChange() == "folder:photos" && st->fs().resolve("/home/alice/photos").ok(),
+                "file management: New Folder");
+        stCheck(ex->open("/home/alice/diary.txt").ok() && ex->preview() == "day 1", "file management: Open shows the content");
+        stCheck(ex->save("/home/alice/diary.txt", "day 1\nday 2").ok() && st->fs().readFile("/home/alice/diary.txt").data == "day 1\nday 2",
+                "file management: edit and Save");
+        stCheck(ex->rename("/home/alice/diary.txt", "journal.txt").ok() && st->fs().resolve("/home/alice/journal.txt").ok() &&
+                !st->fs().resolve("/home/alice/diary.txt").ok(), "file management: Rename");
+        stCheck(ex->copyTo("/home/alice/journal.txt", "/home/alice/photos").ok() && st->fs().readFile("/home/alice/photos/journal.txt").data == "day 1\nday 2",
+                "file management: Copy into a folder (a new file with the same content)");
+        stCheck(ex->copyTo("/home/alice/journal.txt", "/home/alice").ok() && st->fs().resolve("/home/alice/copy-of-journal.txt").ok(),
+                "file management: Copy in the same folder makes 'copy-of-...'");
+        stCheck(ex->moveTo("/home/alice/copy-of-journal.txt", "/tmp").ok() && st->fs().resolve("/tmp/copy-of-journal.txt").ok() &&
+                ex->lastChange().startsWith("moved:"), "file management: Move to another folder");
+        stCheck(ex->remove("/home/alice/journal.txt").ok() && ex->lastChange() == "deleted:journal.txt" && !st->fs().resolve("/home/alice/journal.txt").ok(),
+                "file management: Delete");
+        stCheck(!ex->remove("/home/alice/photos").ok(), "file management: a folder that is not empty cannot be deleted");
+        ex->setUser(1001);
+        stCheck(!ex->newFile("/home/alice/intruder.txt").ok(), "file management: bob may not create files in alice's private folder");
+        ex->setUser(1000);
+        stCheck(st->fs().checkInvariants().empty(), "storage: filesystem invariants hold after the operations");
+        shot(this, "storage_file_management");
+        // permissions
         AccessPage* ac = st->access();
         showTab(ac);
+        stCheck(ac->setPath("/shared/plan.txt"), "file permissions: choose /shared/plan.txt");
+        ac->setUserClass(0);
+        stCheck(ac->symbolic() == "rw-rw----" && ac->octal() == "660" && ac->allowed('r') && ac->allowed('w') && !ac->allowed('x'),
+                "file permissions: owner of a 660 file may read and write");
+        ac->setUserClass(1);
+        stCheck(ac->userName() == "carol" && ac->allowed('r') && ac->allowed('w'), "file permissions: a group member (carol) may read and write");
+        ac->setUserClass(2);
+        stCheck(ac->userName() == "bob" && !ac->allowed('r') && !ac->allowed('w'), "file permissions: another user (bob) is denied");
+        stCheck(ac->setMode(0664) && ac->octal() == "664" && ac->symbolic() == "rw-rw-r--", "file permissions: ticking Others-read updates octal 664 and rw-rw-r--");
+        stCheck(!ac->allowed('r') && ac->explanation().contains("although"), "file permissions: still denied - bob cannot enter /shared (folder permission)");
+        ac->setPath("/pub/readme.txt");
+        ac->setUserClass(2);
+        stCheck(ac->allowed('r') && !ac->allowed('w'), "file permissions: public file readable, not writable by others");
+        ac->setMode(0600);
+        stCheck(!ac->allowed('r') && ac->symbolic() == "rw-------", "file permissions: removing the bits denies others immediately");
+        ac->setMode(0644);
         ac->setPath("/shared/plan.txt");
-        stCheck(ac->matrixAllowed(1, 0) && !ac->matrixAllowed(2, 0) && ac->matrixAllowed(3, 1), "storage access: group file - alice reads, bob denied, carol writes");
-        ac->setPath("/home/alice/todo.txt");
-        stCheck(ac->applyPreset(2), "storage access: chmod 644 preset as the owner");
-        stCheck(!ac->matrixAllowed(2, 0), "storage access: public-readable file still denied to bob (no search permission on /home/alice)");
-        int w0 = ui::warningCount();
-        stCheck(!ac->applyMode("98x") && ui::warningCount() == w0 + 1, "storage access: invalid mode -> warning");
-        st->fs().setCurrentUser(1001);
-        stCheck(!ac->applyMode("777"), "storage access: chmod by a non-owner is refused (EPERM)");
-        st->fs().setCurrentUser(1000);
-        shot(this, "storage_access");
+        ac->setUserClass(2);
+        shot(this, "storage_file_permissions");
+        // allocation
         BlockPage* bp = st->blocks();
         showTab(bp);
-        stCheck(bp->compare(0) && bp->comparison().size() == 3 && bp->comparison()[0].failures == 1 &&
-                bp->comparison()[1].failures == 0 && bp->comparison()[2].failures == 0,
-                "storage blocks: contiguous fails despite enough free blocks, linked and indexed succeed");
-        st->fs().setCurrentUser(0);
-        stCheck(bp->allocate("blocktest.bin", 300).ok() && bp->selectedFile() == st->fs().resolve("/blocktest.bin").value,
-                "storage blocks: allocate on the shared disk, the file is selectable in the inspector");
-        int fromExplorer = ex->apply("create", "/shared-state.txt", "x").value;
-        bp->selectFile(fromExplorer);
-        stCheck(bp->selectedFile() == fromExplorer, "storage: a file created in the Explorer appears in Block Allocation (one shared model)");
-        stCheck(st->fs().checkInvariants().empty(), "storage: filesystem invariants hold after the GUI operations");
-        shot(this, "storage_blocks");
+        for (AllocStrategy s : {AllocStrategy::Contiguous, AllocStrategy::Linked, AllocStrategy::Indexed}) {
+            bp->setAlgorithm(s);
+            bp->setBlocks(4);
+            bp->playback()->setPosition(bp->playback()->length());
+            stCheck(bp->animation().ok && bp->animation().required == 4 && bp->playback()->length() >= 3,
+                    QString("file allocation: %1 allocation of 4 blocks animates and succeeds").arg(allocStrategyName(s)));
+        }
+        bp->setAlgorithm(AllocStrategy::Contiguous);
+        bp->setBlocks(5);
+        bp->playback()->setPosition(bp->playback()->length());
+        stCheck(!bp->animation().ok && bp->stepText().contains("largest run is 4"), "file allocation: contiguous 5 blocks fails (fragmentation)");
+        std::vector<AllocAnimation> cmp = bp->compare();
+        stCheck(cmp.size() == 3 && !cmp[0].ok && cmp[1].ok && cmp[2].ok && bp->comparisonText().contains("fails"),
+                "file allocation: Compare Algorithms - contiguous fails, linked and indexed fit");
+        bp->setAlgorithm(AllocStrategy::Linked);
+        bp->setBlocks(5);
+        bp->playback()->setIntervalMs(50);
+        bp->playback()->run();
+        bool played = waitFor([&] { return bp->playback()->position() == bp->playback()->length(); }, 8000);
+        stCheck(played && bp->animation().ok, "file allocation: Run plays the linked animation to the end");
+        bp->playback()->run();
+        bool again = waitFor([&] { return bp->playback()->position() == bp->playback()->length(); }, 8000);
+        stCheck(again, "file allocation: repeated Run works");
+        shot(this, "storage_file_allocation");
+        stCheck(st->fs().checkInvariants().empty() && st->fs().resolve("/home/alice/photos").ok(), "storage: animations never change the shared disk");
+        // recovery
         RecoveryPage* rp = st->recovery();
         showTab(rp);
-        stCheck(rp->loadPreset(0) && rp->current().cls == RecoveryClass::Full && rp->current().verified, "storage recovery: intact deleted file fully recoverable (verified)");
-        stCheck(rp->restore("/recovered/notes.txt").ok() && st->fs().resolveAs(0, "/recovered/notes.txt").ok(), "storage recovery: restore into a new file");
-        stCheck(!rp->restore("/recovered/notes.txt").ok(), "storage recovery: restore never overwrites");
-        stCheck(rp->loadPreset(1) && rp->current().cls == RecoveryClass::Partial, "storage recovery: partially overwritten");
-        stCheck(rp->loadPreset(2) && rp->current().cls == RecoveryClass::Unrecoverable, "storage recovery: fully overwritten");
-        rp->loadPreset(3);
-        rp->selectCandidate(1);
-        stCheck(rp->candidateCount() == 2 && rp->current().cls == RecoveryClass::Unknown, "storage recovery: carved signature without metadata = unknown integrity");
-        rp->loadPreset(1);
-        shot(this, "storage_recovery");
-        if (NativeRunner::available()) {
-            showTab(ex);
-            bool ok = ex->startNativeDemo() && waitFor([&] { return !ex->nativeRunning(); }, 10000);
-            stCheck(ok && ex->nativeExitCode() == 0 && ex->nativeEventCount() >= 10, "storage live demo: real file syscalls in a private temp dir");
+        stCheck(rp->scenarioButtonCount() == 3, "file recovery: exactly three scenarios");
+        struct Exp { RecoveryScenario sc; RecoveryClass cls; };
+        for (Exp e : {Exp{RecoveryScenario::FullyRecoverable, RecoveryClass::Full}, Exp{RecoveryScenario::PartiallyRecoverable, RecoveryClass::Partial},
+                      Exp{RecoveryScenario::Unrecoverable, RecoveryClass::Unrecoverable}}) {
+            samples_->load(QString("storage.recovery/") + (e.sc == RecoveryScenario::FullyRecoverable ? "full" : e.sc == RecoveryScenario::PartiallyRecoverable ? "partial" : "unrecoverable"));
+            rp->playback()->setPosition(rp->playback()->length());
+            const RecoveryAnimation* a = rp->animation();
+            stCheck(a && a->scenario == e.sc && a->report.cls == e.cls && rp->resultText().contains(QString("%1 %").arg(a->percent)),
+                    QString("file recovery: %1 -> %2 %").arg(recoveryScenarioName(e.sc)).arg(a ? a->percent : -1));
         }
-        rp->loadPreset(0);
+        rp->setScenario(RecoveryScenario::PartiallyRecoverable);
+        rp->playback()->setPosition(rp->playback()->length());
+        shot(this, "storage_file_recovery");
+        rp->setScenario(RecoveryScenario::FullyRecoverable);
+        rp->playback()->setPosition(rp->playback()->length());
+        FsResult r1 = rp->restore();
+        stCheck(r1.ok() && QString::fromStdString(r1.data).startsWith("/recovered/") && !st->fs().resolve(r1.data).ok(),
+                "file recovery: restore writes into /recovered on the simulation disk only");
+        if (!qEnvironmentVariable("OSSIM_SHOTS").isEmpty()) {
+            setDarkTheme(true);
+            showTab(bp);
+            bp->setAlgorithm(AllocStrategy::Indexed);
+            bp->setBlocks(4);
+            bp->playback()->setPosition(bp->playback()->length());
+            shot(this, "storage_file_allocation_dark");
+            setDarkTheme(false);
+        }
+        rp->setScenario(RecoveryScenario::FullyRecoverable);
+        bp->setAlgorithm(AllocStrategy::Contiguous);
+        bp->setBlocks(3);
     }
 
     // ---- Responsive layout regression (real geometry; see LayoutAudit.h and PanelLayout.h)
@@ -1573,8 +1622,8 @@ int MainWindow::runSelfTest() {
                                 {io_, -1, "I/O"}, {disk_, -1, "Disk"},
                                 {memArea_->heapLab(), -1, "Memory > Heap Laboratory"}, {sysmon_, -1, "Processes > System Monitor"},
                                 {jobs_, -1, "Processes > Job Control"}, {syscalls_, -1, "Processes > System Call Laboratory"},
-                                {storage_->explorer(), -1, "Storage > File Explorer"}, {storage_->access(), -1, "Storage > Access Control"},
-                                {storage_->blocks(), -1, "Storage > Block Allocation"}, {storage_->recovery(), -1, "Storage > Recovery Lab"}};
+                                {storage_->explorer(), -1, "Storage > File Management"}, {storage_->access(), -1, "Storage > File Permissions"},
+                                {storage_->blocks(), -1, "Storage > File Allocation"}, {storage_->recovery(), -1, "Storage > File Recovery"}};
         for (const T& t : pages) {
             showTab(t.page);
             if (t.sub >= 0) memArea_->setCurrentIndex(t.sub);

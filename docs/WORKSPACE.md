@@ -48,10 +48,10 @@ Stable identifiers are registered in `MainWindow::registerModules()`. Display na
 [x] I/O                              io
 [x] Disk                             disk
 [x] Storage & Files                  storage
-    [x] File Explorer                storage.explorer
-    [x] Access Control               storage.access
-    [x] Block Allocation             storage.blocks
-    [x] Recovery Lab                 storage.recovery
+    [x] File Management              storage.explorer
+    [x] File Permissions             storage.access
+    [x] File Allocation              storage.blocks
+    [x] File Recovery                storage.recovery
 ```
 
 What is registered and what is not:
@@ -111,7 +111,7 @@ Built-in presets (`builtinPresets()` in `core/workspace.cpp`; preset members are
 | CPU & Process Management | Scheduling, Processes, Threads |
 | Memory & Storage | Memory, Disk, Storage & Files |
 | Synchronization & Deadlocks | Synchronization, Deadlock, Threads, IPC |
-| Linux Practical Lab | Processes (lifecycle, System Monitor, Job Control), Threads, IPC, Synchronization, Storage & Files > File Explorer: the pages that have Live Linux demos |
+| Linux Practical Lab | Processes (lifecycle, System Monitor, Job Control), Threads, IPC, Synchronization (the pages that have Live Linux demos) plus Storage & Files > File Management |
 
 How a preset is read:
 - Listing a parent shows all of its children. Listing a child shows that child and its parents, but not its

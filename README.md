@@ -31,7 +31,7 @@ readers-writers and dining-philosophers problems (details: `docs/PHASE3_MODULES.
   utilisation. *Compare all* runs the eight algorithms on the same input, with a table (best values
   in bold green) and a bar chart.
 - **Load Sample (every module):** a prominent accent **Load Sample** button at the top of every
-  module's configuration panel opens that module's built-in samples (186 in total, grouped into
+  module's configuration panel opens that module's built-in samples (171 in total, grouped into
   categories, each with a description, mode and parameters). Loading fills the inputs only; the
   *Browse samples* dialog also offers **Load && Run**. The same catalogue is in
   `File > Load Built-in Sample`; `File > Open File...` imports your own files.
@@ -72,13 +72,12 @@ readers-writers and dining-philosophers problems (details: `docs/PHASE3_MODULES.
   - **Live Linux Demos** (clearly labelled) run real `fork/exec/wait/sleep`, zombie, orphan, signals, System V
     shared memory and message queues, pipes, FIFOs and pthreads in a separate helper program (`ossim_helper`).
 - **Phase 3 subsystems** (details and assumptions: `docs/PHASE3_MODULES.md`):
-  - **Storage & Files** (new tab, one shared in-memory virtual disk): *File Explorer* (tree, breadcrumb, editor,
-    inode inspector, hard / symbolic links with loop detection, per-process descriptors with shared offsets, Live Linux
-    syscall demo in a private temp dir), *Access Control* (owner/group/other precedence, search permission on every path
-    component, parent-directory rules, chmod / chown / chgrp, effective-access matrix for every user), *Block Allocation*
-    (contiguous / linked / indexed, free-space bitmap, access traversal, side-by-side comparison on cloned disks),
-    *Recovery Lab* (deleted records with block generations, partial / full overwrite, signature carving, restore into a
-    new file, hard-link / open-descriptor lifetime).
+  - **Storage & Files** (one in-memory virtual disk; guide: `docs/STORAGE.md`): *File Management* (a graphical
+    file manager: New File, New Folder, Open, Rename, Copy, Move, Delete, with highlighted changes), *File Permissions*
+    (3 x 3 rwx matrix, symbolic and octal mode, Allowed / Denied for the owner, a group member and another user,
+    including folder search permission), *File Allocation* (contiguous / linked / indexed allocation animated block by
+    block, Compare Algorithms), *File Recovery* (three scenarios: fully, partially, not recoverable, with a byte-exact
+    recovery percentage).
   - **Memory > Heap Laboratory:** malloc / calloc / realloc / free over a bounded byte arena with real in-arena headers,
     First / Best / Worst Fit, splitting and coalescing, a buddy allocator, double-free / bounds / leak detection.
   - **Processes > System Monitor** (Live System): CPU (total and per core), memory, disk I/O, sortable process table and
@@ -161,7 +160,8 @@ os-sim/
 │   ├── memadv.*         allocation, paging / segmentation translation, demand paging, swapping, thrashing (M4)
 │   ├── iomodel.*        polling / interrupts / DMA (M5)
 │   ├── threads.*        threading models (M6)
-│   ├── vfs.*            Phase 3: virtual filesystem (Storage & Files: explorer, permissions, blocks, recovery)
+│   ├── vfs.*            Phase 3: virtual filesystem (Storage & Files: files, permissions, blocks, recovery)
+│   ├── fsanim.*         Storage & Files: allocation and recovery animations derived from the vfs engine
 │   ├── heap.*           Phase 3: heap allocator over a bounded arena (free list fits, buddy)
 │   ├── sysmon.*         Phase 3: /proc parsers, CPU / rate deltas, alerts, bounded history
 │   ├── jobctl.*         Phase 3: job-control shell model (reuses the IPC pipe)
@@ -263,11 +263,11 @@ Hidden modules keep all their data; a running simulation is paused when hidden a
 remembered between runs. Details: `docs/WORKSPACE.md`.
 
 ### Phase 3 views
-- **Storage & Files:** the four pages share one virtual disk. *Virtual disk* box: geometry and strategy, New virtual disk,
-  Load sample, Save / Load image (validated). Explorer: pick the current user, type a name or path, use the buttons;
-  the *Descriptors* tab opens files per process; *Live Linux syscalls* runs the real demo. Access Control: choose a
-  path, read the matrix, tick bits + chmod or apply a preset. Block Allocation: allocate on the shared disk or compare
-  the three strategies with a preset workload. Recovery Lab: load a preset, select a candidate, restore or carve.
+- **Storage & Files** (`docs/STORAGE.md`): *File Management* - choose a user, click a folder, select a file and use the
+  buttons (double-click opens; *More* = reset, save / load disk image). *File Permissions* - choose a file, tick the
+  bits, choose who checks (owner, group member, other user). *File Allocation* - choose the algorithm and the file
+  size, press Run (or Compare Algorithms). *File Recovery* - click a scenario and press Run; Restore writes the
+  recovered data into /recovered on the simulation disk.
 - **Memory > Heap Laboratory:** choose allocator, fit, arena and alignment; load a preset or write a script
   (`a = malloc 100; free a`); apply manual operations (after Prev they start a new branch); click blocks in the map.
 - **Processes > System Monitor:** sampling starts when the page is shown (Start / Pause / Stop); filter, sort, use the

@@ -1,145 +1,85 @@
-// StorageTab.cpp - Storage & Files (Phase 3): File Explorer, Access Control, Block Allocation,
-// Recovery Lab over one shared VirtualFs (see StorageTab.h).
+// StorageTab.cpp - Storage & Files: File Management, File Permissions, File Allocation and File
+// Recovery (see StorageTab.h). The pages only display and forward user actions; every result comes
+// from the VirtualFs engine (core/vfs.h) or from traces derived from it (core/fsanim.h).
 #include "StorageTab.h"
+#include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFile>
 #include <QFileDialog>
 #include <QFormLayout>
-#include <functional>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QLabel>
-#include <QLineEdit>
 #include <QListWidget>
+#include <QMenu>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QSplitter>
+#include <QStyle>
 #include <QTableWidget>
+#include <QTimer>
+#include <QToolButton>
 #include <QTreeWidget>
+#include <QTreeWidgetItemIterator>
 #include <QVBoxLayout>
 #include "ModuleKit.h"
-#include "NativeRunner.h"
 #include "StorageViews.h"
 #include "Style.h"
+#include "Theme.h"
 
 namespace {
-QSpinBox* spin(int lo, int hi, int v, const QString& tip = QString()) {
-    auto* s = new QSpinBox;
-    s->setRange(lo, hi);
-    s->setValue(v);
-    if (!tip.isEmpty()) s->setToolTip(tip);
-    return s;
-}
-QTableWidget* table(const QStringList& headers) {
-    auto* t = new QTableWidget(0, headers.size());
-    t->setHorizontalHeaderLabels(headers);
-    t->verticalHeader()->setVisible(false);
-    t->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    t->setSelectionBehavior(QAbstractItemView::SelectRows);
-    t->setSelectionMode(QAbstractItemView::SingleSelection);
-    t->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
-    t->horizontalHeader()->setStretchLastSection(true);
-    return t;
-}
-void setRow(QTableWidget* t, int r, const QStringList& cells) {
-    for (int k = 0; k < cells.size(); ++k) t->setItem(r, k, ui::roItem(cells[k]));
-}
 QString q(const std::string& s) { return QString::fromStdString(s); }
 std::string s(const QString& t) { return t.toStdString(); }
-QPushButton* button(const QString& text, const QString& tip = QString()) {
-    auto* b = new QPushButton(text);
-    if (!tip.isEmpty()) b->setToolTip(tip);
-    return b;
-}
-// Rows of buttons that wrap into a grid (two per row) so narrow panels stay usable.
-QWidget* buttonGrid(const QList<QPushButton*>& bs, int perRow = 2) {
-    auto* w = new QWidget;
-    auto* g = new QGridLayout(w);
-    g->setContentsMargins(0, 0, 0, 0);
-    g->setSpacing(4);
-    for (int i = 0; i < bs.size(); ++i) g->addWidget(bs[i], i / perRow, i % perRow);
-    return w;
-}
-QString joinPath(const QString& dir, const QString& name) {
-    if (name.startsWith('/')) return name;
-    return dir == "/" ? "/" + name : dir + "/" + name;
-}
-QString parentOf(const QString& p) {
-    int i = p.lastIndexOf('/');
-    return i <= 0 ? "/" : p.left(i);
-}
-void fillUsers(QComboBox* c, const VirtualFs& fs) {
-    c->clear();
-    for (const VUser& u : fs.users()) c->addItem(QString("%1 (uid %2)").arg(q(u.name)).arg(u.uid), u.uid);
-    c->setCurrentIndex(c->findData(fs.currentUser()));
-}
-// Every path of the filesystem (directories first by tree order).
+
+// Every path of the filesystem, breadth first ("/" first).
 QStringList allPaths(const VirtualFs& fs) {
     QStringList out;
-    std::vector<std::pair<int, std::string>> q = {{0, "/"}};
-    for (size_t i = 0; i < q.size(); ++i) {
-        out << QString::fromStdString(q[i].second);
-        const Inode* d = fs.inode(q[i].first);
+    std::vector<std::pair<int, std::string>> todo = {{0, "/"}};
+    for (size_t i = 0; i < todo.size(); ++i) {
+        out << q(todo[i].second);
+        const Inode* d = fs.inode(todo[i].first);
         if (!d || d->type != FileType::Directory) continue;
-        for (auto& kv : d->entries) q.push_back({kv.second, (q[i].second == "/" ? "/" : q[i].second + "/") + kv.first});
+        for (auto& kv : d->entries) todo.push_back({kv.second, (todo[i].second == "/" ? "/" : todo[i].second + "/") + kv.first});
     }
     return out;
 }
+
+QString joinPath(const QString& dir, const QString& name) { return dir == "/" ? "/" + name : dir + "/" + name; }
+QString parentOf(const QString& p) { int k = p.lastIndexOf('/'); return k <= 0 ? "/" : p.left(k); }
+QString baseOf(const QString& p) { return p.mid(p.lastIndexOf('/') + 1); }
+
+// A plain "label: value" row of a two-column table.
+void putRow(QTableWidget* t, int r, const QString& a, const QString& b) {
+    if (t->rowCount() <= r) t->setRowCount(r + 1);
+    t->setItem(r, 0, new QTableWidgetItem(a));
+    auto* v = new QTableWidgetItem(b);
+    v->setToolTip(b);
+    t->setItem(r, 1, v);
 }
 
-// ======================================================================= DiskControls
-
-DiskControls::DiskControls(StorageArea* area, QWidget* parent) : QWidget(parent), area_(area) {
-    blocks_ = spin(16, 512, 64, "Number of blocks of the new virtual disk (blocks 0-3 are metadata)");
-    size_ = spin(32, 1024, 64, "Block size in bytes (multiple of 8)");
-    size_->setSingleStep(32);
-    strategy_ = new QComboBox;
-    for (AllocStrategy s : {AllocStrategy::Contiguous, AllocStrategy::Linked, AllocStrategy::Indexed}) strategy_->addItem(allocStrategyName(s));
-    strategy_->setToolTip("The allocation strategy is fixed per virtual disk: changing it needs a new disk (existing files are never reinterpreted)");
-    auto* mk = button("New virtual disk", "Creates an empty in-memory disk with this geometry and strategy");
-    auto* sample = button("Sample disk", "New disk with users' home directories, a shared group directory, links and signature files");
-    auto* save = button("Save image...", "Writes the virtual disk to a versioned text image (only to a file you choose)");
-    auto* load = button("Load image...", "Reads a saved image; size, structure, indices and paths are validated first");
-    summary_ = new QLabel;
-    summary_->setWordWrap(true);
-    auto* f = new QFormLayout(this);
-    f->setContentsMargins(0, 0, 0, 0);
-    f->addRow("Blocks:", blocks_);
-    f->addRow("Block size:", size_);
-    f->addRow("Strategy:", strategy_);
-    f->addRow(buttonGrid({mk, sample, save, load}));
-    f->addRow(summary_);
-    auto strat = [this] { return (AllocStrategy)strategy_->currentIndex(); };
-    connect(mk, &QPushButton::clicked, this, [this, strat] { area_->newDisk(blocks_->value(), size_->value() / 8 * 8, strat(), false); });
-    connect(sample, &QPushButton::clicked, this, [this, strat] { area_->newDisk(blocks_->value(), size_->value() / 8 * 8, strat(), true); });
-    connect(save, &QPushButton::clicked, this, [this] {
-        QString p = QFileDialog::getSaveFileName(this, "Save virtual disk image", "virtual_disk.osvfs", "OS-Sim virtual disk (*.osvfs)");
-        if (p.isEmpty()) return;
-        QString err;
-        if (!area_->saveImage(p, &err)) ui::warn(this, err);
-    });
-    connect(load, &QPushButton::clicked, this, [this] {
-        QString p = QFileDialog::getOpenFileName(this, "Load virtual disk image", QString(), "OS-Sim virtual disk (*.osvfs);;All files (*)");
-        if (p.isEmpty()) return;
-        QString err;
-        if (!area_->loadImage(p, &err)) ui::warn(this, err);
-    });
-    connect(area_, &StorageArea::changed, this, &DiskControls::sync);
-    sync();
+QTableWidget* propsTable() {
+    auto* t = new QTableWidget(0, 2);
+    t->horizontalHeader()->setVisible(false);
+    t->verticalHeader()->setVisible(false);
+    t->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    t->horizontalHeader()->setStretchLastSection(true);
+    t->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    t->setSelectionMode(QAbstractItemView::NoSelection);
+    t->setWordWrap(true);
+    t->setMinimumHeight(60);
+    return t;
 }
 
-void DiskControls::sync() {
-    const VirtualFs& fs = area_->fs();
-    DiskStats st = fs.stats();
-    blocks_->setValue(fs.blockCount());           // the controls show the CURRENT disk (edit them for a new one)
-    size_->setValue(fs.blockSize());
-    strategy_->setCurrentIndex((int)fs.strategy());
-    summary_->setText(QString("Current disk: %1 blocks x %2 B, %3 allocation. %4 free, %5 data, %6 index, %7 metadata blocks.")
-                          .arg(fs.blockCount()).arg(fs.blockSize()).arg(allocStrategyName(fs.strategy()))
-                          .arg(st.free).arg(st.data).arg(st.index).arg(st.meta));
+QLabel* wrapLabel(const QString& t = QString()) {
+    auto* l = new QLabel(t);
+    l->setWordWrap(true);
+    return l;
+}
 }
 
 // ======================================================================= StorageArea
@@ -150,10 +90,10 @@ StorageArea::StorageArea(QWidget* parent) : QTabWidget(parent), fs_(64, 64, Allo
     access_ = new AccessPage(this);
     blocks_ = new BlockPage(this);
     recovery_ = new RecoveryPage(this);
-    addTab(explorer_, "File Explorer");
-    addTab(access_, "Access Control");
-    addTab(blocks_, "Block Allocation");
-    addTab(recovery_, "Recovery Lab");
+    addTab(explorer_, "File Management");
+    addTab(access_, "File Permissions");
+    addTab(blocks_, "File Allocation");
+    addTab(recovery_, "File Recovery");
     notifyChanged();
 }
 
@@ -164,11 +104,11 @@ void StorageArea::report(const FsResult& r, const QString& what) {
     emit changed();
 }
 
-bool StorageArea::newDisk(int blocks, int blockSize, AllocStrategy s, bool sample) {
+bool StorageArea::newDisk(int blocks, int blockSize, AllocStrategy st, bool sample) {
     try {
-        VirtualFs fresh(blocks, blockSize, s);
+        VirtualFs fresh(blocks, blockSize, st);
         if (sample) loadSampleFs(fresh);
-        replaceFs(fresh, QString("new %1 virtual disk %2 x %3 B%4").arg(allocStrategyName(s)).arg(blocks).arg(blockSize).arg(sample ? " with sample files" : ""));
+        replaceFs(fresh, sample ? "virtual disk reset to the sample files" : "new empty virtual disk");
         return true;
     } catch (const std::exception& e) {
         ui::warn(this, e.what());
@@ -203,28 +143,19 @@ bool StorageArea::loadImage(const QString& path, QString* err) {
 
 QString StorageArea::reportText() const {
     DiskStats st = fs_.stats();
-    QString t = QString("Virtual disk: %1 blocks x %2 bytes, %3 allocation\n").arg(fs_.blockCount()).arg(fs_.blockSize()).arg(allocStrategyName(fs_.strategy()));
-    t += QString("Blocks: %1 free, %2 data, %3 index, %4 metadata; largest free run %5; files %6, directories %7, symbolic links %8\n")
-             .arg(st.free).arg(st.data).arg(st.index).arg(st.meta).arg(st.largestFreeRun).arg(st.files).arg(st.dirs).arg(st.symlinks);
+    QString t = QString("Shared virtual disk: %1 blocks x %2 bytes, %3 allocation; %4 free blocks; %5 files, %6 folders\n")
+                    .arg(fs_.blockCount()).arg(fs_.blockSize()).arg(allocStrategyName(fs_.strategy())).arg(st.free).arg(st.files).arg(st.dirs);
     for (const QString& p : allPaths(fs_)) {
         FsResult r = fs_.resolve(s(p), false);
         if (!r.ok()) continue;
         const Inode* n = fs_.inode(r.value);
-        t += QString("  %1 %2 %3:%4 %5 B inode %6 links %7\n").arg(q(VirtualFs::modeString(n->mode, n->type)), -10).arg(p)
-                 .arg(q(fs_.userName(n->uid)), q(fs_.groupName(n->gid))).arg(n->size).arg(n->id).arg(n->links);
+        t += QString("  %1 %2 %3:%4 %5 B\n").arg(q(VirtualFs::modeString(n->mode, n->type)), -10).arg(p)
+                 .arg(q(fs_.userName(n->uid)), q(fs_.groupName(n->gid))).arg(n->size);
     }
-    t += QString("Deleted records: %1\n").arg(fs_.deleted().size());
-    for (const DeletedRecord& d : fs_.deleted()) {
-        RecoveryReport r = fs_.analyse(d.id);
-        t += QString("  #%1 %2 (%3 B): %4, %5 bytes recoverable\n").arg(d.id).arg(d.metadataAvailable ? q(d.path) : "(metadata lost)")
-                 .arg(d.size).arg(recoveryClassName(r.cls)).arg(r.recoverableBytes);
-    }
-    if (!blocks_->comparison().empty()) {
-        t += "Block allocation comparison:\n";
-        for (const AllocCompareRow& r : blocks_->comparison())
-            t += QString("  %1: %2 failure(s), %3 data + %4 index blocks, %5 free, largest run %6\n").arg(allocStrategyName(r.strategy))
-                     .arg(r.failures).arg(r.stats.data).arg(r.stats.index).arg(r.stats.free).arg(r.stats.largestFreeRun);
-    }
+    t += "File allocation (demonstration disk): " + q(blocks_->animation().result) + "\n";
+    if (const RecoveryAnimation* a = recovery_->animation())
+        t += QString("File recovery (%1): %2 of %3 bytes (%4 %%)\n").arg(recoveryScenarioName(a->scenario))
+                 .arg(a->report.recoverableBytes).arg(a->report.totalBytes).arg(a->percent);
     return t;
 }
 
@@ -236,1081 +167,844 @@ QString StorageArea::csvSection() const {
     return c;
 }
 
-// ======================================================================= File Explorer
+// ======================================================================= File Management
 
 ExplorerPage::ExplorerPage(StorageArea* area) : area_(area) {
-    header_ = new ModuleHeader("File Explorer",
-        "An isolated in-memory filesystem: directory entries name inodes, inodes own blocks. Create, edit, copy, move, link and "
-        "delete files; open descriptors per process. Nothing here touches the host disk.");
-    // ---- configuration
-    auto* disk = new DiskControls(area);
+    header_ = new ModuleHeader("File Management",
+        "A simple file manager for the virtual disk: create, open, rename, copy, move and delete files and folders. "
+        "Changes are highlighted. Everything lives in memory - your real files are never touched.");
+    // ---- left: user and folder tree
     user_ = new QComboBox;
-    user_->setToolTip("Operations run with this simulated user's permissions");
-    path_ = new QLineEdit;
-    path_->setPlaceholderText("name or /absolute/path");
-    path_->setToolTip("Name (relative to the current directory) or absolute virtual path");
-    dest_ = new QLineEdit;
-    dest_->setPlaceholderText("destination / link target");
-    auto* bNew = button("New file", "Create an empty regular file (needs w+x on the directory)");
-    auto* bDir = button("New directory");
-    auto* bDel = button("Delete", "Unlink a file or remove an empty directory (needs w+x on the PARENT directory)");
-    auto* bRen = button("Rename / move", "Renames to the destination: only directory entries change, the inode stays");
-    auto* bCopy = button("Copy", "Copy to the destination: a new inode with its own blocks");
-    auto* bLink = button("Hard link", "Destination becomes a second name for the same inode (not for directories)");
-    auto* bSym = button("Symbolic link", "Creates the path as a link whose content is the destination text");
-    auto* bUp = button("Parent directory");
-    auto* cfgW = new QWidget;
-    auto* cf = new QFormLayout(cfgW);
-    cf->addRow(titledBox("Virtual disk", disk));
-    cf->addRow("Current user:", user_);
-    cf->addRow("Path:", path_);
-    cf->addRow("Destination:", dest_);
-    cf->addRow(buttonGrid({bNew, bDir, bDel, bRen, bCopy, bLink, bSym, bUp}));
-
-    // ---- centre: tree | (breadcrumb, list, editor)
+    user_->setToolTip("Operations are performed with this user's permissions");
     tree_ = new QTreeWidget;
-    tree_->setHeaderLabel("Directories");
-    tree_->setMinimumWidth(120);
-    crumb_ = new QLabel;
-    crumb_->setWordWrap(true);
-    list_ = table({"Name", "Type", "Inode", "Size", "Mode", "Owner", "Group", "Links", "Blocks"});
-    editor_ = new QPlainTextEdit;
-    editor_->setPlaceholderText("Select a regular file to view or edit its content");
-    auto* bSave = button("Write (replace)", "write(): replaces the whole content (all-or-nothing: on a full disk nothing changes)");
-    auto* bAppend = button("Append", "Appends the editor text to the file");
-    auto* bReload = button("Reload");
-    auto* right = new QWidget;
-    auto* rl = new QVBoxLayout(right);
-    rl->setContentsMargins(0, 0, 0, 0);
-    rl->addWidget(crumb_);
-    auto* vs = new QSplitter(Qt::Vertical);
-    vs->addWidget(list_);
-    auto* edW = new QWidget;
-    auto* el = new QVBoxLayout(edW);
-    el->setContentsMargins(0, 0, 0, 0);
-    el->addWidget(editor_, 1);
-    el->addWidget(buttonGrid({bSave, bAppend, bReload}, 3));
-    vs->addWidget(edW);
-    vs->setStretchFactor(0, 3);
-    vs->setStretchFactor(1, 2);
-    rl->addWidget(vs, 1);
-    auto* center = new QSplitter(Qt::Horizontal);
-    center->addWidget(tree_);
-    center->addWidget(right);
-    center->setStretchFactor(0, 1);
-    center->setStretchFactor(1, 3);
-
-    // ---- inspector
-    meta_ = new QLabel;
-    meta_->setWordWrap(true);
-    meta_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    trace_ = new QListWidget;
-    trace_->setWordWrap(true);
-    auto* insW = new QWidget;
-    auto* il = new QVBoxLayout(insW);
-    il->setContentsMargins(0, 0, 0, 0);
-    il->addWidget(new QLabel("<b>Inode (metadata)</b>"));
-    il->addWidget(meta_);
-    il->addWidget(new QLabel("<b>Path resolution</b>"));
-    il->addWidget(trace_, 1);
-
-    // ---- bottom: events, descriptors, native demo
-    auto* bottom = new QTabWidget;
-    auto* events = table({"Time", "User", "Operation", "Result", "Explanation"});
-    events->setObjectName("fsEvents");
-    bottom->addTab(events, "Event log");
-    proc_ = new QComboBox;
-    proc_->setToolTip("Simulated process whose descriptor table is used");
-    fd_ = spin(0, 64, 3, "Descriptor number");
-    fdArg_ = new QLineEdit;
-    fdArg_->setPlaceholderText("bytes to write / count / offset");
-    auto* bNewProc = button("New process", "Adds a process for the current user (its own descriptor table)");
-    auto* oR = button("open O_RDONLY");
-    auto* oRW = button("open O_RDWR");
-    auto* oA = button("open O_APPEND");
-    auto* fRead = button("read(fd, n)");
-    auto* fWrite = button("write(fd, text)");
-    auto* fSeek = button("lseek(fd, off)");
-    auto* fDup = button("dup(fd)");
-    auto* fClose = button("close(fd)");
-    fdTable_ = table({"Process", "User", "fd", "Open-file entry", "Inode", "Offset"});
-    oft_ = table({"Entry", "Inode", "Path", "Offset", "Access", "Descriptors"});
-    auto* fdW = new QWidget;
-    auto* fl = new QGridLayout(fdW);
-    auto* ctl = new QWidget;
-    auto* cl = new QFormLayout(ctl);
+    tree_->setHeaderHidden(true);
+    tree_->setMinimumHeight(140);
+    tree_->setAccessibleName("Folders");
+    auto* cfgW = new QWidget;
+    auto* cl = new QVBoxLayout(cfgW);
     cl->setContentsMargins(0, 0, 0, 0);
-    cl->addRow("Process:", proc_);
-    cl->addRow("fd:", fd_);
-    cl->addRow("Argument:", fdArg_);
-    cl->addRow(buttonGrid({bNewProc, oR, oRW, oA, fRead, fWrite, fSeek, fDup, fClose}, 3));
-    auto* note = new QLabel("close() removes a descriptor; unlink() removes a name. The inode and its blocks are freed only when "
-                            "both the link count and the open references reach 0.");
-    note->setWordWrap(true);
-    cl->addRow(note);
-    fl->addWidget(ctl, 0, 0, 2, 1);
-    fl->addWidget(new QLabel("<b>Per-process descriptor tables</b>"), 0, 1);
-    fl->addWidget(fdTable_, 1, 1);
-    fl->addWidget(new QLabel("<b>Open-file table (shared offsets)</b>"), 0, 2);
-    fl->addWidget(oft_, 1, 2);
-    fl->setColumnStretch(1, 1);
-    fl->setColumnStretch(2, 1);
-    bottom->addTab(fdW, "Descriptors");
-    // Live Linux: real open/write/read/fstat/link/readdir/unlink/close in the helper's own temp directory
-    native_ = new NativeRunner(this);
-    nativeTable_ = table({"Time (ms)", "Role", "PID", "PPID", "Event", "Detail"});
-    auto* nW = new QWidget;
-    auto* nl = new QVBoxLayout(nW);
-    auto* nRun = button("Run Live Linux syscall demo", "ossim_helper creates its OWN temporary directory, performs real system calls on "
-                                                       "its own files and removes everything again");
-    nRun->setEnabled(NativeRunner::available());
-    auto* nLbl = new QLabel(NativeRunner::available()
-        ? "<b>Live Linux Demo</b> (real system calls, separate from the simulation above): open, write, lseek, read, fstat, link, "
-          "readdir, unlink while open, close, rmdir - only inside a private mkdtemp() directory."
-        : "<b>Live Linux Demo unavailable</b> on this platform; the simulated filesystem works everywhere.");
-    nLbl->setWordWrap(true);
-    nl->addWidget(nLbl);
-    nl->addWidget(nRun);
-    nl->addWidget(nativeTable_, 1);
-    bottom->addTab(nW, "Live Linux syscalls");
+    auto* uf = new QFormLayout;
+    uf->addRow("User:", user_);
+    cl->addLayout(uf);
+    cl->addWidget(new QLabel("<b>Folders</b>"));
+    cl->addWidget(tree_, 1);
 
-    assembleModule(this, header_, cfgW, center, titledBox("Inspector", insW), nullptr, bottom);
+    // ---- centre: toolbar + file list
+    QStringList ops = {"New File", "New Folder", "Open", "Rename", "Copy", "Move", "Delete"};
+    auto* bar = new QGridLayout;                  // two rows of four: stays narrow in small windows
+    std::vector<QPushButton*> btns;
+    for (const QString& o : ops) {
+        auto* b = new QPushButton(o);
+        b->setAccessibleName(o);
+        bar->addWidget(b, (int)btns.size() / 4, (int)btns.size() % 4);
+        btns.push_back(b);
+    }
+    auto* more = new QToolButton;
+    more->setText("More");
+    more->setPopupMode(QToolButton::InstantPopup);
+    more->setToolTip("Reset the disk, or save / load a disk image");
+    auto* moreMenu = new QMenu(more);
+    more->setMenu(moreMenu);
+    more->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    bar->addWidget(more, 1, 3);
+    for (int c = 0; c < 4; ++c) bar->setColumnStretch(c, 1);   // four equal columns
+    crumb_ = new QLabel;
+    crumb_->setTextFormat(Qt::RichText);
+    list_ = new QListWidget;
+    list_->setViewMode(QListView::IconMode);
+    list_->setResizeMode(QListView::Adjust);
+    list_->setMovement(QListView::Static);
+    list_->setWordWrap(true);
+    list_->setGridSize(QSize(110, 78));
+    list_->setIconSize(QSize(36, 36));
+    list_->setSpacing(4);
+    list_->setAccessibleName("Files");
+    status_ = wrapLabel();
+    auto* centerW = new QWidget;
+    auto* cv = new QVBoxLayout(centerW);
+    cv->setContentsMargins(0, 0, 0, 0);
+    cv->addLayout(bar);
+    cv->addWidget(crumb_);
+    cv->addWidget(list_, 1);
+    cv->addWidget(status_);
+
+    // ---- right: properties + preview
+    props_ = propsTable();
+    editor_ = new QPlainTextEdit;
+    editor_->setPlaceholderText("Select a file to see its content");
+    saveBtn_ = new QPushButton("Save");
+    saveBtn_->setToolTip("Write the edited text into the selected file");
+    auto* insW = new QWidget;
+    auto* iv = new QVBoxLayout(insW);
+    iv->setContentsMargins(0, 0, 0, 0);
+    iv->addWidget(new QLabel("<b>Properties</b>"));
+    iv->addWidget(props_, 2);
+    iv->addWidget(new QLabel("<b>Content</b>"));
+    iv->addWidget(editor_, 3);
+    iv->addWidget(saveBtn_);
+
+    assembleModule(this, header_, cfgW, titledBox("Files", centerW), titledBox("Selected item", insW), nullptr, nullptr, "File Management");
+
+    fade_ = new QTimer(this);
+    fade_->setInterval(80);
+    connect(fade_, &QTimer::timeout, this, [this] {
+        for (auto it = flash_.begin(); it != flash_.end();) { if (--it->second <= 0) it = flash_.erase(it); else ++it; }
+        for (auto it = ghosts_.begin(); it != ghosts_.end();) { if (--it->second <= 0) it = ghosts_.erase(it); else ++it; }
+        if (flash_.isEmpty() && ghosts_.isEmpty()) fade_->stop();
+        refreshList();
+    });
 
     // ---- connections
-    connect(area_, &StorageArea::changed, this, &ExplorerPage::refresh);
-    connect(user_, &QComboBox::currentIndexChanged, this, [this](int i) {
-        if (updating_ || i < 0) return;
-        area_->fs().setCurrentUser(user_->itemData(i).toInt());
-        area_->notifyChanged();
+    connect(area_, &StorageArea::changed, this, [this] { refresh(); });
+    connect(user_, &QComboBox::currentIndexChanged, this, [this] {
+        if (updating_) return;
+        setUser(user_->currentData().toInt());
     });
-    auto target = [this] { return joinPath(cwd_, path_->text().trimmed()); };
-    auto destPath = [this] { return joinPath(cwd_, dest_->text().trimmed()); };
-    connect(bNew, &QPushButton::clicked, this, [=] { apply("create", target()); });
-    connect(bDir, &QPushButton::clicked, this, [=] { apply("mkdir", target()); });
-    connect(bDel, &QPushButton::clicked, this, [=] {
-        FsResult r = area_->fs().resolve(s(target()), false);
-        bool dir = r.ok() && area_->fs().inode(r.value)->type == FileType::Directory;
-        apply(dir ? "rmdir" : "delete", target());
+    connect(tree_, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem* it) {
+        if (!updating_ && it) setCwd(it->data(0, Qt::UserRole).toString());
     });
-    connect(bRen, &QPushButton::clicked, this, [=] { apply("rename", target(), destPath()); });
-    connect(bCopy, &QPushButton::clicked, this, [=] { apply("copy", target(), destPath()); });
-    connect(bLink, &QPushButton::clicked, this, [=] { apply("link", target(), destPath()); });
-    connect(bSym, &QPushButton::clicked, this, [=] { apply("symlink", target(), dest_->text().trimmed()); });
-    connect(bUp, &QPushButton::clicked, this, [this] { setCwd(parentOf(cwd_)); });
-    connect(bSave, &QPushButton::clicked, this, [this] { if (!selected_.isEmpty()) apply("write", selected_, editor_->toPlainText()); });
-    connect(bAppend, &QPushButton::clicked, this, [this] { if (!selected_.isEmpty()) apply("append", selected_, editor_->toPlainText()); });
-    connect(bReload, &QPushButton::clicked, this, [this] { refreshInspector(); });
-    connect(tree_, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* it) { setCwd(it->data(0, Qt::UserRole).toString()); });
-    connect(list_, &QTableWidget::cellClicked, this, [this](int r, int) {
-        if (auto* it = list_->item(r, 0)) select(joinPath(cwd_, it->text()));
+    connect(list_, &QListWidget::currentItemChanged, this, [this](QListWidgetItem* it) {
+        if (updating_ || !it || it->data(Qt::UserRole).toString().isEmpty()) return;
+        selected_ = it->data(Qt::UserRole).toString();
+        refreshDetails();
     });
-    connect(list_, &QTableWidget::cellDoubleClicked, this, [this](int r, int) {
-        if (!list_->item(r, 0)) return;
-        QString p = joinPath(cwd_, list_->item(r, 0)->text());
-        FsResult res = area_->fs().resolve(s(p));
-        if (res.ok() && area_->fs().inode(res.value)->type == FileType::Directory) setCwd(p);
+    connect(list_, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* it) {
+        QString p = it->data(Qt::UserRole).toString();
+        if (!p.isEmpty()) open(p);
     });
-    connect(bNewProc, &QPushButton::clicked, this, [this] {
-        int pid = area_->fs().spawnProcess("proc", area_->fs().currentUser());
-        area_->notifyChanged();
-        proc_->setCurrentIndex(proc_->findData(pid));
-    });
-    auto fdo = [this](const QString& op) {
-        QString arg = op.startsWith("open") ? (selected_.isEmpty() ? joinPath(cwd_, path_->text().trimmed()) : selected_) : fdArg_->text();
-        fdOp(op, selectedProcess(), arg, fd_->value());
+    auto ask = [this](const QString& title, const QString& label, const QString& def, bool* ok) {
+        return QInputDialog::getText(this, title, label, QLineEdit::Normal, def, ok);
     };
-    connect(oR, &QPushButton::clicked, this, [=] { fdo("open-r"); });
-    connect(oRW, &QPushButton::clicked, this, [=] { fdo("open-rw"); });
-    connect(oA, &QPushButton::clicked, this, [=] { fdo("open-append"); });
-    connect(fRead, &QPushButton::clicked, this, [=] { fdo("read"); });
-    connect(fWrite, &QPushButton::clicked, this, [=] { fdo("write"); });
-    connect(fSeek, &QPushButton::clicked, this, [=] { fdo("seek"); });
-    connect(fDup, &QPushButton::clicked, this, [=] { fdo("dup"); });
-    connect(fClose, &QPushButton::clicked, this, [=] { fdo("close"); });
-    connect(nRun, &QPushButton::clicked, this, [this] { startNativeDemo(); });
-    connect(native_, &NativeRunner::event, this, [this](const NativeEvent&) { NativeRunner::showEvents(nativeTable_, native_->events()); });
-    connect(native_, &NativeRunner::finished, this, [this](int code, bool) {
-        emit area_->logMessage(QString("Storage: Live Linux syscall demo finished (exit %1, %2 events)").arg(code).arg(native_->events().size()));
+    auto pickFolder = [this](const QString& title, bool* ok) {
+        QStringList dirs;
+        for (const QString& p : allPaths(area_->fs())) {
+            FsResult r = area_->fs().resolve(s(p), false);
+            if (r.ok() && area_->fs().inode(r.value)->type == FileType::Directory) dirs << p;
+        }
+        return QInputDialog::getItem(this, title, "Destination folder:", dirs, 0, false, ok);
+    };
+    auto needSel = [this] {
+        if (selected_.isEmpty()) { status_->setText("Select a file or folder first."); return false; }
+        return true;
+    };
+    connect(btns[0], &QPushButton::clicked, this, [=] { bool ok; QString n = ask("New File", "File name:", "new.txt", &ok); if (ok && !n.isEmpty()) newFile(n); });
+    connect(btns[1], &QPushButton::clicked, this, [=] { bool ok; QString n = ask("New Folder", "Folder name:", "new-folder", &ok); if (ok && !n.isEmpty()) newFolder(n); });
+    connect(btns[2], &QPushButton::clicked, this, [=] { if (needSel()) open(selected_); });
+    connect(btns[3], &QPushButton::clicked, this, [=] {
+        if (!needSel()) return;
+        bool ok;
+        QString n = ask("Rename", "New name:", baseOf(selected_), &ok);
+        if (ok && !n.isEmpty()) rename(selected_, n);
+    });
+    connect(btns[4], &QPushButton::clicked, this, [=] { if (!needSel()) return; bool ok; QString d = pickFolder("Copy to", &ok); if (ok) copyTo(selected_, d); });
+    connect(btns[5], &QPushButton::clicked, this, [=] { if (!needSel()) return; bool ok; QString d = pickFolder("Move to", &ok); if (ok) moveTo(selected_, d); });
+    connect(btns[6], &QPushButton::clicked, this, [=] {
+        if (!needSel()) return;
+        if (!ui::selfTestMode() && QMessageBox::question(this, "Delete", QString("Delete %1?").arg(selected_)) != QMessageBox::Yes) return;
+        remove(selected_);
+    });
+    connect(saveBtn_, &QPushButton::clicked, this, [this] { if (!selected_.isEmpty()) save(selected_, editor_->toPlainText()); });
+    connect(moreMenu->addAction("Reset to the sample files..."), &QAction::triggered, this, [this] {
+        if (QMessageBox::question(this, "Reset", "Replace the virtual disk with the sample files? Your virtual files are lost.") == QMessageBox::Yes)
+            area_->newDisk(area_->fs().blockCount(), area_->fs().blockSize(), area_->fs().strategy(), true);
+    });
+    connect(moreMenu->addAction("Save disk image..."), &QAction::triggered, this, [this] {
+        QString f = QFileDialog::getSaveFileName(this, "Save virtual disk image", "virtual_disk.osvfs", "OS-Sim virtual disk (*.osvfs)");
+        QString err;
+        if (!f.isEmpty() && !area_->saveImage(f, &err)) ui::warn(this, err);
+    });
+    connect(moreMenu->addAction("Load disk image..."), &QAction::triggered, this, [this] {
+        QString f = QFileDialog::getOpenFileName(this, "Load virtual disk image", QString(), "OS-Sim virtual disk (*.osvfs);;All files (*)");
+        QString err;
+        if (!f.isEmpty() && !area_->loadImage(f, &err)) ui::warn(this, err);
     });
 }
 
-bool ExplorerPage::startNativeDemo() {
-    nativeTable_->setRowCount(0);
-    return native_->start({"fsdemo"});
-}
-bool ExplorerPage::nativeRunning() const { return native_->running(); }
-int ExplorerPage::nativeExitCode() const { return native_->lastExitCode(); }
-int ExplorerPage::nativeEventCount() const { return native_->events().size(); }
+QString ExplorerPage::full(const QString& p) const { return p.startsWith('/') ? p : joinPath(cwd_, p); }
 
-int ExplorerPage::selectedProcess() const {
-    if (proc_->currentIndex() >= 0) return proc_->currentData().toInt();
-    return -1;
-}
-
-FsResult ExplorerPage::apply(const QString& op, const QString& a, const QString& b) {
-    VirtualFs& fs = area_->fs();
-    FsResult r;
-    std::string A = s(a), B = s(b);
-    if (op == "mkdir") r = fs.mkdir(A);
-    else if (op == "create") r = fs.create(A, 0644, B);
-    else if (op == "write") r = fs.writeFile(A, B);
-    else if (op == "append") r = fs.appendFile(A, B);
-    else if (op == "read") r = fs.readFile(A);
-    else if (op == "delete") r = fs.unlink(A);
-    else if (op == "rmdir") r = fs.rmdir(A);
-    else if (op == "rename") r = fs.rename(A, B);
-    else if (op == "copy") r = fs.copy(A, B);
-    else if (op == "link") r = fs.link(A, B);
-    else if (op == "symlink") r = fs.symlink(B, A);
-    else { r.err = FsErr::Inval; r.message = "unknown operation"; }
-    header_->setStatus(q(r.message), r.ok() ? ui::hitColor().darker(130) : ui::semError());
-    if (r.ok() && (op == "create" || op == "mkdir" || op == "copy" || op == "rename" || op == "link")) selected_ = op == "rename" || op == "copy" || op == "link" ? b : a;
-    if (r.ok() && (op == "delete" || op == "rmdir") && selected_ == a) selected_.clear();
-    area_->report(r, op + " " + a + (b.isEmpty() || op == "write" || op == "append" ? QString() : " " + b));
-    return r;
+void ExplorerPage::refresh() {
+    updating_ = true;
+    const VirtualFs& fs = area_->fs();
+    user_->clear();
+    for (const VUser& u : fs.users()) user_->addItem(QString("%1%2").arg(q(u.name), u.uid == 0 ? " (administrator)" : ""), u.uid);
+    user_->setCurrentIndex(std::max(0, user_->findData(fs.currentUser())));
+    if (!fs.resolve(s(cwd_)).ok()) cwd_ = "/";
+    updating_ = false;
+    refreshTree();
+    refreshList();
+    refreshDetails();
 }
 
-FsResult ExplorerPage::fdOp(const QString& op, int pid, const QString& arg, int fd) {
-    VirtualFs& fs = area_->fs();
-    FsResult r;
-    if (pid < 0) pid = fs.shellPid(fs.currentUser());
-    if (op == "open-r") r = fs.open(pid, s(arg), true, false);
-    else if (op == "open-rw") r = fs.open(pid, s(arg), true, true);
-    else if (op == "open-append") r = fs.open(pid, s(arg), false, true, false, false, true);
-    else if (op == "read") r = fs.read(pid, fd, arg.isEmpty() ? 16 : arg.toInt());
-    else if (op == "write") r = fs.write(pid, fd, s(arg));
-    else if (op == "seek") r = fs.lseek(pid, fd, arg.toLong());
-    else if (op == "dup") r = fs.dup(pid, fd);
-    else if (op == "close") r = fs.close(pid, fd);
-    else { r.err = FsErr::Inval; r.message = "unknown descriptor operation"; }
-    QString msg = q(r.message);
-    if (op == "read" && r.ok()) msg += "  data: \"" + q(r.data).left(80) + "\"";
-    header_->setStatus(msg, r.ok() ? ui::hitColor().darker(130) : ui::semError());
-    if (r.ok() && op.startsWith("open")) fd_->setValue(r.value);
-    if (r.ok() && op == "dup") fd_->setValue(r.value);
-    area_->report(r, op);
-    proc_->setCurrentIndex(proc_->findData(pid));
-    return r;
+void ExplorerPage::refreshTree() {
+    updating_ = true;
+    const VirtualFs& fs = area_->fs();
+    tree_->clear();
+    QIcon dirIcon = style()->standardIcon(QStyle::SP_DirIcon);
+    std::function<QTreeWidgetItem*(int, const QString&, const QString&)> add = [&](int id, const QString& name, const QString& path) {
+        auto* it = new QTreeWidgetItem({name});
+        it->setIcon(0, dirIcon);
+        it->setData(0, Qt::UserRole, path);
+        if (flash_.contains(path)) { QColor c = flash_[path].first; c.setAlpha(120); it->setBackground(0, c); }
+        const Inode* d = fs.inode(id);
+        if (d)
+            for (auto& [n, child] : d->entries) {
+                const Inode* c = fs.inode(child);
+                if (c && c->type == FileType::Directory) it->addChild(add(child, q(n), joinPath(path, q(n))));
+            }
+        return it;
+    };
+    QTreeWidgetItem* root = add(0, "/", "/");
+    tree_->addTopLevelItem(root);
+    tree_->expandAll();
+    QTreeWidgetItemIterator it(tree_);
+    while (*it) { if ((*it)->data(0, Qt::UserRole).toString() == cwd_) tree_->setCurrentItem(*it); ++it; }
+    updating_ = false;
+}
+
+void ExplorerPage::refreshList() {
+    updating_ = true;
+    const VirtualFs& fs = area_->fs();
+    list_->clear();
+    QStringList parts = cwd_.split('/', Qt::SkipEmptyParts);
+    crumb_->setText("<b>Location:</b> / " + parts.join(" / "));
+    FsResult r = fs.resolve(s(cwd_));
+    const Inode* d = r.ok() ? fs.inode(r.value) : nullptr;
+    struct E { QString name; const Inode* n; };
+    std::vector<E> dirs, files;
+    if (d)
+        for (auto& [n, child] : d->entries) {
+            const Inode* c = fs.inode(child);
+            if (!c) continue;
+            (c->type == FileType::Directory ? dirs : files).push_back({q(n), c});
+        }
+    auto addItem = [&](const QString& name, const Inode* n) {
+        QString path = joinPath(cwd_, name);
+        QStyle::StandardPixmap pm = n->type == FileType::Directory ? QStyle::SP_DirIcon : n->type == FileType::Symlink ? QStyle::SP_FileLinkIcon : QStyle::SP_FileIcon;
+        auto* it = new QListWidgetItem(style()->standardIcon(pm), name);
+        it->setData(Qt::UserRole, path);
+        it->setToolTip(QString("%1\n%2, %3 bytes, %4").arg(path, n->type == FileType::Directory ? "folder" : fileTypeName(n->type))
+                           .arg(n->size).arg(q(VirtualFs::modeString(n->mode, n->type))));
+        if (flash_.contains(path)) {
+            QColor c = flash_[path].first;
+            c.setAlpha(60 + 12 * flash_[path].second);
+            it->setBackground(c);
+            it->setForeground(ui::darkInk());
+        }
+        list_->addItem(it);
+        if (path == selected_) list_->setCurrentItem(it);
+    };
+    for (const E& e : dirs) addItem(e.name, e.n);
+    for (const E& e : files) addItem(e.name, e.n);
+    // deleted / moved items fade out (struck out)
+    for (auto it = ghosts_.begin(); it != ghosts_.end(); ++it) {
+        if (parentOf(it.key()) != cwd_) continue;
+        bool moved = it->first != ui::semError();
+        auto* g = new QListWidgetItem(style()->standardIcon(moved ? QStyle::SP_ArrowForward : QStyle::SP_TrashIcon), baseOf(it.key()));
+        QFont f = g->font();
+        f.setStrikeOut(true);
+        g->setFont(f);
+        QColor c = it->first;
+        c.setAlpha(40 + 12 * it->second);
+        g->setBackground(c);
+        g->setForeground(ui::darkInk());
+        g->setFlags(Qt::ItemIsEnabled);
+        list_->addItem(g);
+    }
+    if (list_->count() == 0) status_->setText(status_->text().isEmpty() ? "This folder is empty." : status_->text());
+    updating_ = false;
+}
+
+int ExplorerPage::itemCount() const {
+    int n = 0;
+    for (int i = 0; i < list_->count(); ++i) if (!list_->item(i)->data(Qt::UserRole).toString().isEmpty()) ++n;
+    return n;
+}
+
+void ExplorerPage::refreshDetails() {
+    props_->setRowCount(0);
+    editor_->clear();
+    editor_->setPlaceholderText("Select a file to see its content");
+    saveBtn_->setEnabled(false);
+    const VirtualFs& fs = area_->fs();
+    if (selected_.isEmpty()) return;
+    FsResult r = fs.resolve(s(selected_), false);
+    if (!r.ok()) { selected_.clear(); return; }
+    const Inode* n = fs.inode(r.value);
+    int k = 0;
+    putRow(props_, k++, "Name", baseOf(selected_));
+    putRow(props_, k++, "Type", n->type == FileType::Directory ? "Folder" : n->type == FileType::Symlink ? "Shortcut (symbolic link) to " + q(n->target) : "File");
+    putRow(props_, k++, "Size", n->type == FileType::Directory ? QString("%1 item(s)").arg(n->entries.size()) : QString("%1 bytes").arg(n->size));
+    putRow(props_, k++, "Location", parentOf(selected_));
+    putRow(props_, k++, "Permissions", QString("%1  (owner %2, group %3)").arg(q(VirtualFs::modeString(n->mode, n->type)), q(fs.userName(n->uid)), q(fs.groupName(n->gid))));
+    props_->resizeRowsToContents();
+    if (n->type == FileType::Regular) {
+        FsResult c = area_->fs().readFile(s(selected_));
+        if (c.ok()) { editor_->setPlainText(q(c.data)); saveBtn_->setEnabled(true); }
+        else editor_->setPlaceholderText("Cannot read this file as " + q(fs.userName(fs.currentUser())) + ": " + q(c.message));
+    } else editor_->setPlaceholderText(n->type == FileType::Directory ? "A folder - double-click it (or Open) to enter it." : "A shortcut.");
+}
+
+void ExplorerPage::flash(const QString& name, const QColor& c, const QString& change) {
+    flash_[name] = {c, 14};
+    lastChange_ = change;
+    fade_->start();
+}
+
+// Shows the result of an operation (green / red status) and logs it.
+void ExplorerPage::after(const FsResult& r, const QString& what) {
+    QColor c = r.ok() ? ui::semRunning() : ui::semError();
+    QString msg = r.ok() ? what : what + " failed: " + q(r.message);
+    status_->setText(QString("<span style='color:%1'><b>%2</b></span>").arg(c.darker(120).name(), msg.toHtmlEscaped()));
+    area_->report(r, what);
 }
 
 void ExplorerPage::setCwd(const QString& dir) {
     FsResult r = area_->fs().resolve(s(dir));
     if (!r.ok() || area_->fs().inode(r.value)->type != FileType::Directory) {
-        header_->setStatus(QString("Cannot enter %1: %2").arg(dir, q(r.ok() ? "not a directory" : r.message)), ui::semError());
+        status_->setText("Cannot open " + dir + ": " + q(r.message));
         return;
     }
-    cwd_ = q(area_->fs().pathOf(r.value));
-    if (cwd_.isEmpty()) cwd_ = "/";
-    refresh();
-}
-
-void ExplorerPage::prefill(const QString& path, const QString& dest) {
-    path_->setText(path);
-    dest_->setText(dest);
+    cwd_ = dir;
+    selected_.clear();
+    status_->clear();
+    refreshTree();
+    refreshList();
+    refreshDetails();
 }
 
 void ExplorerPage::select(const QString& path) {
-    selected_ = path;
-    path_->setText(path);
-    refreshInspector();
-}
-
-void ExplorerPage::refresh() {
-    updating_ = true;
-    const VirtualFs& fs = area_->fs();
-    fillUsers(user_, fs);
-    int keepPid = proc_->currentIndex() >= 0 ? proc_->currentData().toInt() : -1;
-    proc_->clear();
-    for (auto& kv : fs.processes()) proc_->addItem(QString("%1 (pid %2, %3)").arg(q(kv.second.name)).arg(kv.first).arg(q(fs.userName(kv.second.uid))), kv.first);
-    if (proc_->count() == 0) {
-        updating_ = false;
-        area_->fs().shellPid(fs.currentUser());
-        refresh();
-        return;
-    }
-    int pi = proc_->findData(keepPid);
-    proc_->setCurrentIndex(pi >= 0 ? pi : 0);
-    if (!fs.resolve(s(cwd_)).ok()) cwd_ = "/";
-    refreshTree();
+    selected_ = full(path);
     refreshList();
-    refreshInspector();
-    refreshDescriptors();
-    auto* ev = findChild<QTableWidget*>("fsEvents");
-    const auto& e = fs.events();
-    int n = std::min<int>((int)e.size(), 400);
-    ev->setRowCount(n);
-    for (int i = 0; i < n; ++i) {
-        const FsEvent& x = e[e.size() - 1 - i];
-        setRow(ev, i, {QString::number(x.time), q(x.user), q(x.op), x.ok ? "ok" : "denied / failed", q(x.text)});
-        ev->item(i, 3)->setForeground(x.ok ? ui::hitColor().darker(120) : ui::semError());
-        ev->item(i, 4)->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    refreshDetails();
+}
+
+void ExplorerPage::setUser(int uid) {
+    area_->fs().setCurrentUser(uid);
+    area_->notifyChanged();
+}
+
+FsResult ExplorerPage::newFile(const QString& name, const QString& content) {
+    QString p = full(name);
+    FsResult r = area_->fs().create(s(p), 0644, s(content));
+    if (r.ok()) { selected_ = p; flash(p, ui::semRunning(), "created:" + baseOf(p)); }
+    after(r, "New file " + p);
+    return r;
+}
+
+FsResult ExplorerPage::newFolder(const QString& name) {
+    QString p = full(name);
+    FsResult r = area_->fs().mkdir(s(p), 0755);
+    if (r.ok()) { selected_ = p; flash(p, ui::semRunning(), "folder:" + baseOf(p)); }
+    after(r, "New folder " + p);
+    return r;
+}
+
+FsResult ExplorerPage::open(const QString& path) {
+    QString p = full(path);
+    FsResult r = area_->fs().resolve(s(p));
+    if (r.ok() && area_->fs().inode(r.value)->type == FileType::Directory) {
+        setCwd(p);
+        return r;
     }
-    updating_ = false;
+    r = area_->fs().readFile(s(p));
+    selected_ = p;
+    if (r.ok()) flash(p, ui::semReady(), "opened:" + baseOf(p));
+    after(r, "Open " + p);
+    return r;
 }
 
-void ExplorerPage::refreshTree() {
-    const VirtualFs& fs = area_->fs();
-    tree_->clear();
-    std::function<void(QTreeWidgetItem*, int, const QString&)> add = [&](QTreeWidgetItem* parent, int id, const QString& path) {
-        const Inode* d = fs.inode(id);
-        for (auto& kv : d->entries) {
-            const Inode* c = fs.inode(kv.second);
-            if (!c || c->type != FileType::Directory) continue;
-            QString p = joinPath(path, q(kv.first));
-            auto* it = new QTreeWidgetItem(parent, {q(kv.first)});
-            it->setData(0, Qt::UserRole, p);
-            if (!fs.may(fs.currentUser(), *c, 'x')) it->setForeground(0, ui::semError());
-            add(it, kv.second, p);
-            if (p == cwd_) tree_->setCurrentItem(it);
-        }
-    };
-    auto* root = new QTreeWidgetItem(tree_, {"/"});
-    root->setData(0, Qt::UserRole, "/");
-    add(root, 0, "/");
-    tree_->expandAll();
-    if (cwd_ == "/") tree_->setCurrentItem(root);
+FsResult ExplorerPage::rename(const QString& path, const QString& newName) {
+    QString from = full(path), to = joinPath(parentOf(from), newName);
+    FsResult r = area_->fs().rename(s(from), s(to));
+    if (r.ok()) { selected_ = to; flash(to, QColor("#edc948"), "renamed:" + newName); }
+    after(r, "Rename " + from + " to " + newName);
+    return r;
 }
 
-void ExplorerPage::refreshList() {
-    const VirtualFs& fs = area_->fs();
-    QStringList parts = cwd_.split('/', Qt::SkipEmptyParts);
-    QString c = "<b>Location:</b> /";
-    for (const QString& p : parts) c += " " + p + " /";
-    std::string why;
-    FsResult d = fs.resolve(s(cwd_));
-    const Inode* dir = d.ok() ? fs.inode(d.value) : nullptr;
-    bool canList = dir && fs.may(fs.currentUser(), *dir, 'r', &why);
-    c += QString(" &nbsp; <i>(as %1: %2)</i>").arg(q(fs.userName(fs.currentUser())), canList ? "listing allowed" : "listing DENIED - " + q(why).toHtmlEscaped());
-    crumb_->setText(c);
-    list_->setRowCount(0);
-    if (!dir || !canList) return;
-    list_->setRowCount((int)dir->entries.size());
-    int r = 0;
-    for (auto& kv : dir->entries) {
-        const Inode* n = fs.inode(kv.second);
-        QStringList blocks;
-        for (int b : n->blocks) blocks << QString::number(b);
-        QString type = n->type == FileType::Symlink ? "symlink -> " + q(n->target) : fileTypeName(n->type);
-        setRow(list_, r, {q(kv.first), type, QString::number(n->id), QString::number(n->size), q(VirtualFs::modeString(n->mode, n->type)),
-                          q(fs.userName(n->uid)), q(fs.groupName(n->gid)), QString::number(n->links), blocks.join(" ")});
-        list_->item(r, 0)->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-        if (joinPath(cwd_, q(kv.first)) == selected_) list_->selectRow(r);
-        ++r;
+FsResult ExplorerPage::copyTo(const QString& path, const QString& folder) {
+    QString from = full(path), to = joinPath(folder, baseOf(from));
+    if (parentOf(from) == folder) {                       // same folder: a new, unused name
+        to = joinPath(folder, "copy-of-" + baseOf(from));
+        for (int k = 2; area_->fs().resolve(s(to), false).ok() && k < 100; ++k) to = joinPath(folder, QString("copy%1-of-").arg(k) + baseOf(from));
     }
+    FsResult r = area_->fs().copy(s(from), s(to));
+    if (r.ok()) flash(to, ui::semReady(), "copied:" + to);
+    after(r, "Copy " + from + " to " + folder);
+    return r;
 }
 
-void ExplorerPage::refreshInspector() {
-    const VirtualFs& fs = area_->fs();
-    trace_->clear();
-    if (selected_.isEmpty()) { meta_->setText("Select a file or directory in the list."); editor_->clear(); return; }
-    std::vector<std::string> trace;
-    FsResult r = fs.resolve(s(selected_), false, &trace);
-    for (const std::string& t : trace) trace_->addItem(q(t));
-    if (!r.ok()) { meta_->setText(q(r.message)); trace_->addItem(q(r.message)); editor_->clear(); return; }
-    const Inode* n = fs.inode(r.value);
-    QStringList blocks;
-    for (int b : n->blocks) blocks << QString::number(b);
-    QString m = QString("<b>%1</b><br>inode %2, %3<br>mode %4 (%5)<br>owner %6, group %7<br>link count %8, open references %9<br>size %10 bytes")
-                    .arg(selected_.toHtmlEscaped()).arg(n->id).arg(fileTypeName(n->type)).arg(q(VirtualFs::modeString(n->mode, n->type)))
-                    .arg(QString::number(n->mode, 8)).arg(q(fs.userName(n->uid)), q(fs.groupName(n->gid))).arg(n->links).arg(n->openRefs).arg(n->size);
-    if (n->type == FileType::Regular)
-        m += QString("<br>%1 allocation: blocks [%2]%3").arg(allocStrategyName(fs.strategy()), blocks.join(", "))
-                 .arg(n->indexBlock >= 0 ? QString(", index block %1").arg(n->indexBlock) : QString());
-    if (n->type == FileType::Symlink) {
-        FsResult t = fs.resolve(s(selected_));
-        m += QString("<br>target: %1 (%2)").arg(q(n->target).toHtmlEscaped(), t.ok() ? "resolves" : q(t.message).toHtmlEscaped());
+FsResult ExplorerPage::moveTo(const QString& path, const QString& folder) {
+    QString from = full(path), to = joinPath(folder, baseOf(from));
+    FsResult r = area_->fs().rename(s(from), s(to));
+    if (r.ok()) {
+        ghosts_[from] = {ui::semWaiting(), 14};
+        flash(to, ui::semReady(), "moved:" + to);
+        if (selected_ == from) selected_.clear();
     }
-    if (n->type == FileType::Directory) m += QString("<br>%1 entries (link count = 2 + subdirectories)").arg(n->entries.size());
-    m += QString("<br>times (logical clock): change %1, modify %2, access %3").arg(n->ctime).arg(n->mtime).arg(n->atime);
-    meta_->setText(m);
-    if (n->type == FileType::Regular) {
-        std::string why;
-        if (fs.may(fs.currentUser(), *n, 'r', &why)) editor_->setPlainText(q(fs.fileContent(n->id)));
-        else editor_->setPlainText("(no read permission: " + q(why) + ")");
-    } else editor_->clear();
+    after(r, "Move " + from + " to " + folder);
+    return r;
 }
 
-void ExplorerPage::refreshDescriptors() {
-    const VirtualFs& fs = area_->fs();
-    fdTable_->setRowCount(0);
-    for (auto& kv : fs.processes())
-        for (auto& fd : kv.second.fds) {
-            int r = fdTable_->rowCount();
-            fdTable_->insertRow(r);
-            const OpenFile& o = fs.openFiles()[fd.second];
-            setRow(fdTable_, r, {QString("%1 (%2)").arg(q(kv.second.name)).arg(kv.first), q(fs.userName(kv.second.uid)), QString::number(fd.first),
-                                 QString::number(fd.second), QString::number(o.inode), QString::number(o.offset)});
-        }
-    oft_->setRowCount(0);
-    for (int i = 0; i < (int)fs.openFiles().size(); ++i) {
-        const OpenFile& o = fs.openFiles()[i];
-        if (!o.used) continue;
-        int r = oft_->rowCount();
-        oft_->insertRow(r);
-        QString p = q(fs.pathOf(o.inode));
-        setRow(oft_, r, {QString::number(i), QString::number(o.inode), p.isEmpty() ? "(no name left: orphan inode)" : p, QString::number(o.offset),
-                         QString(o.rd ? "r" : "") + (o.wr ? "w" : "") + (o.append ? " append" : ""), QString::number(o.refs)});
+FsResult ExplorerPage::remove(const QString& path) {
+    QString p = full(path);
+    FsResult t = area_->fs().resolve(s(p), false);
+    bool dir = t.ok() && area_->fs().inode(t.value)->type == FileType::Directory;
+    FsResult r = dir ? area_->fs().rmdir(s(p)) : area_->fs().unlink(s(p));
+    if (r.ok()) {
+        ghosts_[p] = {ui::semError(), 14};
+        lastChange_ = "deleted:" + baseOf(p);
+        fade_->start();
+        if (selected_ == p) selected_.clear();
     }
+    after(r, "Delete " + p);
+    return r;
 }
 
-// ======================================================================= Access Control
+FsResult ExplorerPage::save(const QString& path, const QString& text) {
+    QString p = full(path);
+    FsResult r = area_->fs().writeFile(s(p), s(text));
+    if (r.ok()) flash(p, ui::semRunning(), "saved:" + baseOf(p));
+    after(r, "Save " + p);
+    return r;
+}
 
-QStringList AccessPage::ops() { return {"read", "write", "execute", "list", "create", "delete"}; }
+QString ExplorerPage::preview() const { return editor_->toPlainText(); }
+
+// ======================================================================= File Permissions
 
 AccessPage::AccessPage(StorageArea* area) : area_(area) {
-    header_ = new ModuleHeader("Access Control",
-        "Owner / group / other rwx bits with normal precedence (exactly one class applies), search permission on every path "
-        "component, and directory permissions for creating, deleting and renaming entries.");
-    user_ = new QComboBox;
-    path_ = new QComboBox;
-    path_->setEditable(true);
-    path_->setToolTip("Virtual path to inspect and change");
-    auto* bitsW = new QWidget;
-    auto* bg = new QGridLayout(bitsW);
-    bg->setContentsMargins(0, 0, 0, 0);
-    const char* cls[3] = {"owner", "group", "other"};
-    const char* rwx[3] = {"r", "w", "x"};
-    for (int c = 0; c < 3; ++c) {
-        bg->addWidget(new QLabel(cls[c]), c + 1, 0);
-        for (int k = 0; k < 3; ++k) {
-            if (c == 0) bg->addWidget(new QLabel(rwx[k]), 0, k + 1);
-            bits_[c * 3 + k] = new QCheckBox;
-            bits_[c * 3 + k]->setToolTip(QString("%1 %2").arg(cls[c], rwx[k]));
-            bg->addWidget(bits_[c * 3 + k], c + 1, k + 1);
+    header_ = new ModuleHeader("File Permissions",
+        "Tick Read, Write and Execute for the owner, the group and everybody else, then see who may access the file. "
+        "Exactly one class applies to a user: owner first, then group, then others. Folders on the way must allow entering (x).");
+    file_ = new QComboBox;
+    file_->setToolTip("A file or folder of the virtual disk");
+    cls_ = new QComboBox;
+    cls_->addItems({"Owner", "Group member", "Other user"});
+    cls_->setToolTip("Which kind of user tries to access the file");
+    auto* grid = new QGridLayout;
+    QStringList cols = {"Read", "Write", "Execute"};
+    for (int c = 0; c < 3; ++c) { auto* h = new QLabel("<b>" + cols[c] + "</b>"); h->setAlignment(Qt::AlignCenter); grid->addWidget(h, 0, c + 1); }
+    for (int r = 0; r < 3; ++r) {
+        rowLabel_[r] = new QLabel;
+        rowLabel_[r]->setMargin(4);
+        grid->addWidget(rowLabel_[r], r + 1, 0);
+        for (int c = 0; c < 3; ++c) {
+            bits_[r * 3 + c] = new QCheckBox;
+            bits_[r * 3 + c]->setAccessibleName(QString("%1 %2").arg(QStringList{"Owner", "Group", "Others"}[r], cols[c]));
+            grid->addWidget(bits_[r * 3 + c], r + 1, c + 1, Qt::AlignCenter);
         }
     }
-    modeText_ = new QLineEdit;
-    modeText_->setPlaceholderText("750, rwxr-x--- or u+x,g-w");
-    modeText_->setToolTip("Octal, 9-character symbolic or chmod-style clauses");
-    auto* bChmod = button("chmod", "Only the owner or root may change the mode");
-    owner_ = new QComboBox;
-    group_ = new QComboBox;
-    auto* bChown = button("chown", "Only root may change the owner (Linux rule)");
-    auto* bChgrp = button("chgrp", "The owner may choose one of their own groups; root any group");
-    preset_ = new QComboBox;
-    preset_->addItems(presetNames());
-    auto* bPreset = button("Apply preset");
+    sym_ = new QLabel;
+    oct_ = new QLabel;
+    QFont big = font();
+    big.setPointSizeF(big.pointSizeF() * 1.5);
+    big.setBold(true);
+    big.setFamily("Monospace");
+    sym_->setFont(big);
+    oct_->setFont(big);
     auto* cfgW = new QWidget;
-    auto* cf = new QFormLayout(cfgW);
-    cf->addRow("Current user:", user_);
-    cf->addRow("Path:", path_);
-    cf->addRow(new QLabel("<b>Permission bits</b> (tick to change, then chmod)"));
-    cf->addRow(bitsW);
-    cf->addRow("Mode text:", modeText_);
-    cf->addRow(bChmod);
-    cf->addRow("Owner:", owner_);
-    cf->addRow(bChown);
-    cf->addRow("Group:", group_);
-    cf->addRow(bChgrp);
-    cf->addRow("Preset:", preset_);
-    cf->addRow(bPreset);
+    auto* cv = new QVBoxLayout(cfgW);
+    cv->setContentsMargins(0, 0, 0, 0);
+    auto* ff = new QFormLayout;
+    ff->addRow("File:", file_);
+    cv->addLayout(ff);
+    cv->addWidget(new QLabel("<b>Permission bits</b>"));
+    cv->addLayout(grid);
+    auto* modes = new QFormLayout;
+    modes->addRow("Symbolic:", sym_);
+    modes->addRow("Octal:", oct_);
+    cv->addLayout(modes);
+    auto* cf = new QFormLayout;
+    cf->addRow("Check access as:", cls_);
+    cv->addLayout(cf);
+    cv->addStretch(1);
 
-    matrix_ = table(QStringList{"User", "Class"} + ops());
-    matrix_->setSelectionBehavior(QAbstractItemView::SelectItems);
-    explain_ = new QLabel("Click a cell for the explanation.");
-    explain_->setWordWrap(true);
-    auto* centerW = new QWidget;
-    auto* ml = new QVBoxLayout(centerW);
-    ml->setContentsMargins(0, 0, 0, 0);
-    ml->addWidget(new QLabel("<b>Effective access matrix</b> for the selected path (every user, every operation)"));
-    ml->addWidget(matrix_, 2);
-    ml->addWidget(explain_);
-
-    rwx_ = new QLabel;
-    rwx_->setTextFormat(Qt::RichText);
-    octal_ = new QLabel;
-    octal_->setWordWrap(true);
-    trace_ = new QListWidget;
-    trace_->setWordWrap(true);
-    auto* insW = new QWidget;
-    auto* il = new QVBoxLayout(insW);
-    il->setContentsMargins(0, 0, 0, 0);
-    il->addWidget(new QLabel("<b>rwx matrix</b>"));
-    il->addWidget(rwx_);
-    il->addWidget(octal_);
-    il->addWidget(new QLabel("<b>Path resolution as the current user</b>"));
-    il->addWidget(trace_, 1);
-
-    auto* bottom = new QTabWidget;
-    auto* rules = new QPlainTextEdit;
-    rules->setReadOnly(true);
-    rules->setPlainText(
-        "Rules of this model\n"
-        "- Exactly one class applies: the owner bits if you own the file, else the group bits if you are in its group, else the other bits. "
-        "The classes are not OR-ed (an owner with --- is denied even if 'other' has rwx).\n"
-        "- Every directory on the path needs x (search). Listing a directory needs r; creating, deleting or renaming an entry needs w and x "
-        "on the PARENT directory - the file's own bits do not matter for deletion.\n"
-        "- chmod: owner or root. chown: root only. chgrp: owner to one of their own groups, or root.\n"
-        "- uid 0 (root) is a simplified privileged user: it bypasses read/write checks and directory search; executing a regular file "
-        "still needs one x bit.\n"
-        "- Not modelled: ACLs, sticky bit, setuid/setgid, umask, capabilities. This is NOT a POSIX-compliant filesystem.");
-    bottom->addTab(rules, "Rules and exclusions");
-
-    assembleModule(this, header_, cfgW, centerW, titledBox("Inspector", insW), nullptr, bottom);
-
-    connect(area_, &StorageArea::changed, this, &AccessPage::refresh);
-    connect(user_, &QComboBox::currentIndexChanged, this, [this](int i) {
-        if (updating_ || i < 0) return;
-        area_->fs().setCurrentUser(user_->itemData(i).toInt());
-        area_->notifyChanged();
-    });
-    connect(path_, &QComboBox::currentTextChanged, this, [this] { if (!updating_) refresh(); });
-    for (QCheckBox* c : bits_) connect(c, &QCheckBox::toggled, this, [this] {
-        if (updating_) return;
-        int m = 0;
-        for (int i = 0; i < 9; ++i) if (bits_[i]->isChecked()) m |= 1 << (8 - i);
-        modeText_->setText(QString::number(m, 8).rightJustified(3, '0'));
-    });
-    connect(bChmod, &QPushButton::clicked, this, [this] { applyMode(modeText_->text()); });
-    connect(bChown, &QPushButton::clicked, this, [this] { setOwner(owner_->currentData().toInt()); });
-    connect(bChgrp, &QPushButton::clicked, this, [this] { setGroup(group_->currentData().toInt()); });
-    connect(bPreset, &QPushButton::clicked, this, [this] { applyPreset(preset_->currentIndex()); });
-    connect(matrix_, &QTableWidget::cellClicked, this, [this](int r, int c) {
-        if (c < 2 || r >= (int)area_->fs().users().size()) return;
-        const VUser& u = area_->fs().users()[r];
-        FsResult res = area_->fs().checkAccess(u.uid, s(path()), s(ops()[c - 2]));
-        explain_->setText(QString("<b>%1, %2 %3:</b> %4").arg(q(u.name), ops()[c - 2], path().toHtmlEscaped(), q(res.message).toHtmlEscaped()));
-    });
-    path_->setCurrentText("/shared/plan.txt");
-}
-
-QString AccessPage::path() const { return path_->currentText().trimmed(); }
-void AccessPage::setPath(const QString& p) { path_->setCurrentText(p); refresh(); }
-
-bool AccessPage::applyMode(const QString& text) {
-    VirtualFs& fs = area_->fs();
-    FsResult r = fs.resolve(s(path()));
-    int m = 0;
-    if (!r.ok()) { header_->setStatus(q(r.message), ui::semError()); return false; }
-    if (!VirtualFs::parseMode(s(text), fs.inode(r.value)->mode, m)) {
-        ui::warn(this, "Mode '" + text + "' is not valid: use 3 octal digits (750), 9 characters (rwxr-x---) or clauses (u+x,g-w,o=r)");
-        return false;
+    who_ = wrapLabel();
+    who_->setTextFormat(Qt::RichText);
+    auto* res = new QHBoxLayout;
+    for (int i = 0; i < 3; ++i) {
+        result_[i] = new QLabel;
+        result_[i]->setAlignment(Qt::AlignCenter);
+        result_[i]->setMinimumHeight(fontMetrics().height() * 4);
+        result_[i]->setMinimumWidth(fontMetrics().averageCharWidth() * 10);
+        result_[i]->setTextFormat(Qt::RichText);
+        res->addWidget(result_[i], 1);
     }
-    FsResult c = fs.chmod(s(path()), m);
-    header_->setStatus(q(c.message), c.ok() ? ui::hitColor().darker(130) : ui::semError());
-    area_->report(c, "chmod " + path());
-    return c.ok();
-}
+    explain_ = wrapLabel();
+    explain_->setTextFormat(Qt::RichText);
+    auto* centerW = new QWidget;
+    auto* ccl = new QVBoxLayout(centerW);
+    ccl->addWidget(who_);
+    ccl->addLayout(res);
+    ccl->addWidget(explain_);
+    ccl->addStretch(1);
+    assembleModule(this, header_, cfgW, titledBox("Access result", centerW), nullptr, nullptr, nullptr, "File Permissions");
 
-QStringList AccessPage::presetNames() {
-    return {"Private file (600)", "Shared-group file (660, group staff)", "Public readable file (644)", "Private directory (700)",
-            "Group directory (770, group staff)", "Traverse-only directory (711)", "List-only directory (744)"};
-}
-
-bool AccessPage::applyPreset(int i) {
-    static const int modes[] = {0600, 0660, 0644, 0700, 0770, 0711, 0744};
-    if (i < 0 || i > 6) return false;
-    bool ok = applyMode(QString::number(modes[i], 8));
-    if (ok && (i == 1 || i == 4)) ok = setGroup(101);
-    return ok;
-}
-
-bool AccessPage::setOwner(int uid) {
-    FsResult r = area_->fs().chown(s(path()), uid);
-    header_->setStatus(q(r.message), r.ok() ? ui::hitColor().darker(130) : ui::semError());
-    area_->report(r, "chown " + path());
-    return r.ok();
-}
-
-bool AccessPage::setGroup(int gid) {
-    FsResult r = area_->fs().chgrp(s(path()), gid);
-    header_->setStatus(q(r.message), r.ok() ? ui::hitColor().darker(130) : ui::semError());
-    area_->report(r, "chgrp " + path());
-    return r.ok();
-}
-
-bool AccessPage::matrixAllowed(int userRow, int opColumn) const {
-    if (userRow < 0 || userRow >= (int)allowed_.size() || opColumn < 0 || opColumn >= (int)allowed_[userRow].size()) return false;
-    return allowed_[userRow][opColumn];
+    pulse_ = new QTimer(this);
+    pulse_->setInterval(90);
+    connect(pulse_, &QTimer::timeout, this, [this] { if (--pulseTicks_ <= 0) pulse_->stop(); evaluate(); });
+    connect(area_, &StorageArea::changed, this, [this] { refresh(); });
+    connect(file_, &QComboBox::currentIndexChanged, this, [this] { if (!updating_) setPath(file_->currentText()); });
+    connect(cls_, &QComboBox::currentIndexChanged, this, [this] { if (!updating_) { pulseTicks_ = 6; pulse_->start(); evaluate(); } });
+    for (QCheckBox* b : bits_)
+        connect(b, &QCheckBox::toggled, this, [this] {
+            if (updating_) return;
+            int m = 0;
+            for (int i = 0; i < 9; ++i) if (bits_[i]->isChecked()) m |= 1 << (8 - i);
+            setMode(m);
+        });
+    path_ = "/home/alice/todo.txt";
 }
 
 void AccessPage::refresh() {
     updating_ = true;
     const VirtualFs& fs = area_->fs();
-    fillUsers(user_, fs);
-    QString keep = path();
-    path_->clear();
-    path_->addItems(allPaths(fs));
-    path_->setCurrentText(keep.isEmpty() ? "/" : keep);
-    owner_->clear();
-    for (const VUser& u : fs.users()) owner_->addItem(q(u.name), u.uid);
-    group_->clear();
-    for (const VGroup& g : fs.groups()) group_->addItem(q(g.name), g.gid);
-    trace_->clear();
-    std::vector<std::string> tr;
-    FsResult r = fs.resolve(s(path()), true, &tr);
-    for (const std::string& t : tr) trace_->addItem(q(t));
-    if (!r.ok()) trace_->addItem(q(r.message));
-    FsResult any = fs.resolveAs(0, s(path()));      // the file exists (for root)?
-    const Inode* n = any.ok() ? fs.inode(any.value) : nullptr;
-    if (n) {
-        for (int i = 0; i < 9; ++i) bits_[i]->setChecked(n->mode & (1 << (8 - i)));
-        modeText_->setText(QString::number(n->mode, 8).rightJustified(3, '0'));
-        owner_->setCurrentIndex(owner_->findData(n->uid));
-        group_->setCurrentIndex(group_->findData(n->gid));
-        QString h = "<table cellspacing=2><tr><td></td><td><b>r</b></td><td><b>w</b></td><td><b>x</b></td><td></td></tr>";
-        const char* cls[3] = {"owner", "group", "other"};
-        QString who[3] = {q(fs.userName(n->uid)), q(fs.groupName(n->gid)), "everyone else"};
-        QString sum;
-        for (int c = 0; c < 3; ++c) {
-            int b = (n->mode >> (6 - 3 * c)) & 7;
-            h += QString("<tr><td>%1</td>").arg(cls[c]);
-            for (int k = 0; k < 3; ++k) {
-                bool on = b & (4 >> k);
-                h += QString("<td style='background:%1;color:#1f2328'>&nbsp;%2&nbsp;</td>").arg(on ? "#cfe8c9" : "#f8c9ca").arg(on ? "rwx"[k] : '-');
-            }
-            h += QString("<td>%1</td></tr>").arg(who[c].toHtmlEscaped());
-            sum += QString("%1%2").arg(c ? " | " : "").arg(QString("%1+%2+%3 = %4").arg(b & 4).arg(b & 2).arg(b & 1).arg(b));
-        }
-        rwx_->setText(h + "</table>");
-        octal_->setText(QString("%1 = %2 = octal %3   (%4)").arg(q(VirtualFs::modeString(n->mode, n->type))).arg(sum)
-                            .arg(QString::number(n->mode, 8).rightJustified(3, '0')).arg(fileTypeName(n->type)));
-    } else {
-        rwx_->setText("(no such path)");
-        octal_->clear();
+    file_->clear();
+    for (const QString& p : allPaths(fs)) {
+        if (p == "/") continue;
+        FsResult r = fs.resolve(s(p), false);
+        if (r.ok() && fs.inode(r.value)->type != FileType::Symlink) file_->addItem(p);
     }
-    refreshMatrix();
+    if (file_->findText(path_) < 0) path_ = file_->count() ? file_->itemText(0) : QString();
+    file_->setCurrentText(path_);
     updating_ = false;
+    evaluate();
 }
 
-void AccessPage::refreshMatrix() {
-    const VirtualFs& fs = area_->fs();
-    const auto& users = fs.users();
-    matrix_->setRowCount((int)users.size());
-    allowed_.assign(users.size(), std::vector<bool>(ops().size(), false));
-    FsResult any = fs.resolveAs(0, s(path()));
-    const Inode* n = any.ok() ? fs.inode(any.value) : nullptr;
-    for (int r = 0; r < (int)users.size(); ++r) {
-        const VUser& u = users[r];
-        QString cls = !n ? "-" : u.uid == 0 ? "root (bypass)" : q(fs.accessClass(u.uid, *n));
-        matrix_->setItem(r, 0, ui::roItem(q(u.name) + (u.uid == fs.currentUser() ? " (current)" : "")));
-        matrix_->setItem(r, 1, ui::roItem(cls));
-        for (int c = 0; c < ops().size(); ++c) {
-            FsResult res = fs.checkAccess(u.uid, s(path()), s(ops()[c]));
-            bool na = res.err == FsErr::NotDir || res.err == FsErr::NoEnt || res.err == FsErr::Inval;
-            allowed_[r][c] = res.ok();
-            auto* it = ui::roItem(na ? "n/a" : res.ok() ? "allowed" : "denied");
-            it->setToolTip(q(res.message));
-            if (!na) ui::shade(it, res.ok() ? ui::lightGreen() : ui::lightRed());
-            matrix_->setItem(r, c + 2, it);
-        }
-    }
-}
-
-// ======================================================================= Block Allocation
-
-BlockPage::BlockPage(StorageArea* area) : area_(area) {
-    header_ = new ModuleHeader("Block Allocation",
-        "How files are mapped to disk blocks: contiguous (start + length), linked (next pointers inside blocks) and indexed "
-        "(one index block of pointers). Allocation is about WHERE blocks go - head scheduling is in the Disk tab.");
-    auto* disk = new DiskControls(area);
-    name_ = new QLineEdit("data.bin");
-    name_->setToolTip("File in the root directory of the shared virtual disk");
-    bytes_ = spin(1, 100000, 200, "Bytes to allocate (create) or to add (extend)");
-    auto* bAlloc = button("Create / extend", "Creates the file, or appends this many bytes if it exists (rolled back completely on failure)");
-    auto* bFree = button("Delete (free blocks)");
-    preset_ = new QComboBox;
-    preset_->addItem("(custom workload)");
-    for (const AllocPreset& p : allocPresets()) preset_->addItem(q(p.name));
-    presetText_ = new QLabel;
-    presetText_->setWordWrap(true);
-    workload_ = new QLineEdit;
-    workload_->setToolTip("Comma separated: create <name> <bytes>, extend <name> <bytes>, delete <name>");
-    cmpBlocks_ = spin(16, 512, 32);
-    cmpSize_ = spin(32, 1024, 64);
-    cmpSize_->setSingleStep(32);
-    auto* bCmp = button("Compare the three strategies", "Runs the same workload on three isolated cloned disks");
-    auto* cfgW = new QWidget;
-    auto* cf = new QFormLayout(cfgW);
-    cf->addRow(titledBox("Shared virtual disk", disk));
-    cf->addRow("File:", name_);
-    cf->addRow("Bytes:", bytes_);
-    cf->addRow(buttonGrid({bAlloc, bFree}));
-    cf->addRow(new QLabel("<b>Comparison (isolated clones)</b>"));
-    cf->addRow("Preset:", preset_);
-    cf->addRow(presetText_);
-    cf->addRow("Workload:", workload_);
-    cf->addRow("Blocks:", cmpBlocks_);
-    cf->addRow("Block size:", cmpSize_);
-    cf->addRow(bCmp);
-
-    grid_ = new DiskGridView;
-    grid_->setFs(&area_->fs());
-
-    file_ = new QComboBox;
-    logical_ = spin(0, 4096, 0, "Logical block number to read");
-    map_ = table({"Logical", "Physical", "Kind", "Bytes used"});
-    traverse_ = new QListWidget;
-    traverse_->setWordWrap(true);
-    stats_ = new QLabel;
-    stats_->setWordWrap(true);
-    auto* insW = new QWidget;
-    auto* il = new QFormLayout(insW);
-    il->setContentsMargins(0, 0, 0, 0);
-    il->addRow("File:", file_);
-    il->addRow(new QLabel("<b>Logical -> physical mapping</b>"));
-    il->addRow(map_);
-    il->addRow("Read logical block:", logical_);
-    il->addRow(traverse_);
-    il->addRow(stats_);
-
-    auto* bottom = new QTabWidget;
-    cmp_ = table({"Strategy", "Failures", "Data blocks", "Index blocks", "Pointer bytes", "Free", "Largest free run", "Ext. frag indicator", "Max file size"});
-    auto* gw = new QWidget;
-    auto* gl = new QHBoxLayout(gw);
-    gl->setContentsMargins(0, 0, 0, 0);
-    for (int i = 0; i < 3; ++i) { cmpGrid_[i] = new DiskGridView; gl->addWidget(cmpGrid_[i]); }
-    auto* cw = new QSplitter(Qt::Vertical);
-    cw->addWidget(cmp_);
-    cw->addWidget(gw);
-    bottom->addTab(cw, "Strategy comparison");
-    cmpLog_ = new QPlainTextEdit;
-    cmpLog_->setReadOnly(true);
-    bottom->addTab(cmpLog_, "Comparison log");
-
-    assembleModule(this, header_, cfgW, titledBox("Virtual disk blocks (click a block to select its file)", grid_), titledBox("Inspector", insW), nullptr, bottom);
-
-    connect(area_, &StorageArea::changed, this, &BlockPage::refresh);
-    connect(bAlloc, &QPushButton::clicked, this, [this] { allocate(name_->text().trimmed(), bytes_->value()); });
-    connect(bFree, &QPushButton::clicked, this, [this] { release(name_->text().trimmed()); });
-    connect(bCmp, &QPushButton::clicked, this, [this] { compare(-1); });
-    connect(preset_, &QComboBox::currentIndexChanged, this, [this](int i) {
-        if (i <= 0) { presetText_->clear(); return; }
-        const AllocPreset p = allocPresets()[i - 1];
-        presetText_->setText(q(p.description));
-        workload_->setText(q(p.workload));
-        cmpBlocks_->setValue(p.blockCount);
-        cmpSize_->setValue(p.blockSize);
-    });
-    connect(file_, &QComboBox::currentIndexChanged, this, [this] { if (!updating_) refreshInspector(); });
-    connect(logical_, &QSpinBox::valueChanged, this, [this] { if (!updating_) refreshInspector(); });
-    connect(grid_, &DiskGridView::blockClicked, this, [this](int b) {
-        const Block& bl = area_->fs().blocks()[b];
-        if (bl.owner >= 0) selectFile(bl.owner);
-    });
-    preset_->setCurrentIndex(1);
-    compare(-1);
-}
-
-FsResult BlockPage::allocate(const QString& name, int bytes) {
-    VirtualFs& fs = area_->fs();
-    QString p = joinPath("/", name);
-    std::string fill(bytes, 'a' + (int)(fs.clock() % 26));
-    FsResult r = fs.resolve(s(p)).ok() ? fs.appendFile(s(p), fill) : fs.create(s(p), 0644, fill);
-    header_->setStatus(q(r.message), r.ok() ? ui::hitColor().darker(130) : ui::semError());
-    area_->report(r, "allocate " + p);
-    FsResult id = fs.resolve(s(p));
-    if (id.ok()) selectFile(id.value);
-    return r;
-}
-
-FsResult BlockPage::release(const QString& name) {
-    FsResult r = area_->fs().unlink(s(joinPath("/", name)));
-    header_->setStatus(q(r.message), r.ok() ? ui::hitColor().darker(130) : ui::semError());
-    area_->report(r, "free " + name);
-    return r;
-}
-
-bool BlockPage::compare(int preset) {
-    if (preset >= 0) preset_->setCurrentIndex(preset + 1);
-    try {
-        rows_ = compareAllocation(parseAllocWorkload(s(workload_->text())), cmpBlocks_->value(), cmpSize_->value() / 8 * 8);
-    } catch (const std::exception& e) {
-        ui::warn(this, QString("Workload / geometry error: %1").arg(e.what()));
-        return false;
-    }
-    cmp_->setRowCount((int)rows_.size());
-    cmpLog_->clear();
-    for (int i = 0; i < (int)rows_.size(); ++i) {
-        const AllocCompareRow& r = rows_[i];
-        const DiskStats& st = r.stats;
-        setRow(cmp_, i, {allocStrategyName(r.strategy), QString::number(r.failures), QString::number(st.data), QString::number(st.index),
-                         QString::number(r.pointerBytes), QString::number(st.free), QString::number(st.largestFreeRun),
-                         st.free == 0 ? "n/a (no free space)" : QString::number(st.externalFrag(), 'f', 2), QString("%1 B").arg(r.fs.maxFileBytes())});
-        ui::shade(cmp_->item(i, 1), r.failures ? ui::lightRed() : ui::lightGreen());
-        cmpGrid_[i]->setFs(&rows_[i].fs);
-        cmpGrid_[i]->setTitle(QString("%1: %2 failure(s)").arg(allocStrategyName(r.strategy)).arg(r.failures));
-        cmpLog_->appendPlainText(QString("== %1 ==").arg(allocStrategyName(r.strategy)));
-        for (const std::string& l : r.log) cmpLog_->appendPlainText("  " + q(l));
-    }
-    cmp_->setToolTip("Ext. frag indicator = 1 - largest free run / free blocks (a chosen indicator; n/a when nothing is free). "
-                     "Pointer bytes: 4 per data block for linked (inside the block) and indexed (inside the index block).");
-    emit area_->logMessage(QString("Storage: block allocation comparison - contiguous %1, linked %2, indexed %3 failure(s)")
-                               .arg(rows_[0].failures).arg(rows_[1].failures).arg(rows_[2].failures));
+bool AccessPage::setPath(const QString& p) {
+    if (!area_->fs().resolveAs(0, s(p), false).ok()) return false;
+    path_ = p;
+    updating_ = true;
+    file_->setCurrentText(p);
+    updating_ = false;
+    pulseTicks_ = 6;
+    pulse_->start();
+    evaluate();
     return true;
 }
 
-void BlockPage::selectFile(int inode) {
-    int i = file_->findData(inode);
-    if (i >= 0) file_->setCurrentIndex(i);
-    refreshInspector();
+int AccessPage::mode() const {
+    FsResult r = area_->fs().resolveAs(0, s(path_), false);
+    return r.ok() ? area_->fs().inode(r.value)->mode & 0777 : 0;
 }
 
-int BlockPage::selectedFile() const { return file_->currentIndex() >= 0 ? file_->currentData().toInt() : -1; }
+// chmod as the file's owner (the owner may always change the bits).
+bool AccessPage::setMode(int m) {
+    VirtualFs& fs = area_->fs();
+    FsResult t = fs.resolveAs(0, s(path_), false);
+    if (!t.ok()) return false;
+    int keep = fs.currentUser();
+    fs.setCurrentUser(fs.inode(t.value)->uid);
+    FsResult r = fs.chmod(s(path_), m & 0777);
+    fs.setCurrentUser(keep);
+    pulseTicks_ = 6;
+    pulse_->start();
+    area_->report(r, QString("Permissions of %1 set to %2").arg(path_, QString::number(m & 0777, 8)));
+    return r.ok();
+}
 
-void BlockPage::refresh() {
+QString AccessPage::symbolic() const { return q(VirtualFs::modeString(mode())).right(9); }
+QString AccessPage::octal() const { return QString("%1").arg(mode(), 3, 8, QChar('0')); }
+void AccessPage::setUserClass(int c) { cls_->setCurrentIndex(std::clamp(c, 0, 2)); }
+int AccessPage::userClass() const { return cls_->currentIndex(); }
+QString AccessPage::userName() const { return uid_ >= 0 ? q(area_->fs().userName(uid_)) : QString(); }
+bool AccessPage::allowed(char op) const { return ok_[op == 'r' ? 0 : op == 'w' ? 1 : 2]; }
+QString AccessPage::explanation() const { return explain_->text(); }
+
+// Chooses the representative user of the class and evaluates r / w / x with the engine's rules.
+void AccessPage::evaluate() {
+    const VirtualFs& fs = area_->fs();
+    FsResult t = fs.resolveAs(0, s(path_), false);
+    for (bool& b : ok_) b = false;
+    if (!t.ok()) { who_->setText("Choose a file."); return; }
+    const Inode* n = fs.inode(t.value);
+    QString owner = q(fs.userName(n->uid)), group = q(fs.groupName(n->gid));
     updating_ = true;
-    const VirtualFs& fs = area_->fs();
-    grid_->refresh();               // same model object (owned by the area): flash the blocks that changed
-    int keep = selectedFile();
-    file_->clear();
-    for (const Inode& n : fs.inodes())
-        if (n.used && n.type == FileType::Regular) file_->addItem(QString("%1 (inode %2, %3 B)").arg(q(fs.pathOf(n.id))).arg(n.id).arg(n.size), n.id);
-    int i = file_->findData(keep);
-    if (i >= 0) file_->setCurrentIndex(i);
+    for (int i = 0; i < 9; ++i) bits_[i]->setChecked(n->mode & (1 << (8 - i)));
     updating_ = false;
-    refreshInspector();
-}
-
-void BlockPage::refreshInspector() {
-    const VirtualFs& fs = area_->fs();
-    int id = selectedFile();
-    grid_->setHighlight(id);
-    grid_->setTitle(QString("%1 allocation, %2 blocks x %3 B").arg(allocStrategyName(fs.strategy())).arg(fs.blockCount()).arg(fs.blockSize()));
-    const Inode* n = fs.inode(id);
-    map_->setRowCount(0);
-    traverse_->clear();
-    if (n) {
-        int payload = fs.payloadPerBlock();
-        if (n->indexBlock >= 0) {
-            map_->insertRow(0);
-            setRow(map_, 0, {"index", QString::number(n->indexBlock), "index", QString("%1 pointers x 4 B").arg(n->blocks.size())});
-        }
-        for (int k = 0; k < (int)n->blocks.size(); ++k) {
-            int r = map_->rowCount();
-            map_->insertRow(r);
-            int used = std::min(payload, n->size - k * payload);
-            setRow(map_, r, {QString::number(k), QString::number(n->blocks[k]), "data",
-                             QString("%1 of %2%3").arg(used).arg(payload).arg(fs.strategy() == AllocStrategy::Linked ? " (+4 B next pointer)" : "")});
-        }
-        logical_->setMaximum(std::max(0, (int)n->blocks.size() - 1));
-        for (const AccessStep& st : fs.accessPath(id, logical_->value())) traverse_->addItem(q(st.what));
-        traverse_->addItem(QString("= %1 disk read(s) for logical block %2").arg(fs.accessPath(id, logical_->value()).size()).arg(logical_->value()));
+    rowLabel_[0]->setText(QString("Owner (%1)").arg(owner));
+    rowLabel_[1]->setText(QString("Group (%1)").arg(group));
+    rowLabel_[2]->setText("Others");
+    sym_->setText(symbolic());
+    oct_->setText(octal());
+    // representative user of the selected class (never root: root bypasses the bits)
+    int c = cls_->currentIndex();
+    uid_ = -1;
+    if (c == 0) uid_ = n->uid;
+    for (const VUser& u : fs.users()) {
+        if (uid_ >= 0 || u.uid == 0 || u.uid == n->uid) continue;
+        bool member = fs.inGroup(u.uid, n->gid);
+        if ((c == 1 && member) || (c == 2 && !member)) uid_ = u.uid;
     }
-    DiskStats st = fs.stats();
-    QString bitmap;
-    for (const Block& b : fs.blocks()) bitmap += b.kind == BlockKind::Free ? '0' : '1';
-    stats_->setText(QString("<b>Disk</b>: %1 free, %2 data, %3 index, %4 metadata blocks. Free runs %5, largest %6. "
-                            "External fragmentation indicator (1 - largest run / free): %7. Payload %8 B in %9 B of data blocks. "
-                            "Largest representable file: %10 B.<br><b>Free-space bitmap</b> (1 = used): <tt>%11</tt>")
-                        .arg(st.free).arg(st.data).arg(st.index).arg(st.meta).arg(st.freeRuns).arg(st.largestFreeRun)
-                        .arg(st.free ? QString::number(st.externalFrag(), 'f', 2) : QString("n/a (no free blocks)"))
-                        .arg(st.payloadBytes).arg(st.capacityBytes).arg(fs.maxFileBytes()).arg(bitmap));
+    QColor hl = palette().highlight().color();
+    int applies = uid_ < 0 ? -1 : (uid_ == n->uid ? 0 : fs.inGroup(uid_, n->gid) ? 1 : 2);
+    int pulseA = pulseTicks_ > 0 ? 70 + 20 * (pulseTicks_ % 2) : 60;
+    for (int r = 0; r < 3; ++r)
+        rowLabel_[r]->setStyleSheet(r == applies ? QString("background: rgba(%1,%2,%3,%4); border-radius: 4px; font-weight: bold;")
+                                                      .arg(hl.red()).arg(hl.green()).arg(hl.blue()).arg(pulseA) : QString());
+    QStringList names = {"Read", "Write", "Execute"};
+    if (uid_ < 0) {
+        who_->setText(QString("Nobody except the owner %1 is in group <b>%2</b>, so there is no group member to check.").arg(owner, group));
+        for (int i = 0; i < 3; ++i) {
+            result_[i]->setStyleSheet("border: 1px solid gray; border-radius: 6px;");
+            result_[i]->setText(QString("<b>%1</b><br>-").arg(names[i]));
+        }
+        explain_->clear();
+        return;
+    }
+    QString who = q(fs.userName(uid_));
+    QString cls = q(fs.accessClass(uid_, *n));
+    QString reason = cls == "owner" ? QString("%1 owns the file").arg(who)
+                   : cls == "group" ? QString("%1 is not the owner but belongs to group %2").arg(who, group)
+                                    : QString("%1 is neither the owner (%2) nor in group %3").arg(who, owner, group);
+    QString clsName = cls == "owner" ? "Owner" : cls == "group" ? "Group" : "Others";
+    who_->setText(QString("Checking as <b>%1</b>: %2, so the <b>%3</b> bits apply.").arg(who, reason, clsName));
+    QStringList notes;
+    const char ops[3][8] = {"read", "write", "execute"};
+    for (int i = 0; i < 3; ++i) {
+        FsResult r = fs.checkAccess(uid_, s(path_), ops[i]);
+        ok_[i] = r.ok();
+        int bit = (n->mode >> (applies == 0 ? 6 : applies == 1 ? 3 : 0)) & (4 >> i);
+        QColor bg = ok_[i] ? ui::lightGreen() : ui::lightRed();
+        int border = pulseTicks_ > 0 && pulseTicks_ % 2 ? 3 : 1;
+        result_[i]->setStyleSheet(QString("background:%1; color:%2; border:%3px solid %4; border-radius:6px;")
+                                      .arg(bg.name(), ui::darkInk().name()).arg(border).arg((ok_[i] ? ui::semRunning() : ui::semError()).name()));
+        result_[i]->setText(QString("<b>%1</b><br><span style='font-size:large'>%2</span>").arg(names[i], ok_[i] ? "&#10004; Allowed" : "&#10008; Denied"));
+        if (bit && !ok_[i]) notes << QString("%1 is denied although the %2 bit is set: %3").arg(names[i], clsName, q(r.message).toHtmlEscaped());
+    }
+    QString dirNote = n->type == FileType::Directory ? "For a folder: Read = list its names, Write = add or remove names (with Execute), Execute = enter it. " : "";
+    explain_->setText(dirNote + (notes.isEmpty() ? QString("Each result follows from the %1 bits alone.").arg(clsName) : notes.join("<br>")));
 }
 
-// ======================================================================= Recovery Lab
+// ======================================================================= File Allocation
+
+BlockPage::BlockPage(StorageArea* area) : area_(area) {
+    header_ = new ModuleHeader("File Allocation",
+        "How a file gets disk blocks. Contiguous needs consecutive free blocks, Linked chains any free blocks with pointers, "
+        "Indexed lists the blocks in an index block. Shown on a small demonstration disk (separate from your files).");
+    algo_ = new QComboBox;
+    for (AllocStrategy st : {AllocStrategy::Contiguous, AllocStrategy::Linked, AllocStrategy::Indexed})
+        algo_->addItem(QString("%1 Allocation").arg(allocStrategyName(st)), (int)st);
+    size_ = new QSpinBox;
+    size_->setRange(1, 16);
+    size_->setValue(3);
+    size_->setSuffix(" blocks");
+    size_->setToolTip("How many data blocks the new file needs (one block holds 64 bytes)");
+    auto* cmpBtn = new QPushButton("Compare Algorithms");
+    cmpBtn->setToolTip("Allocate the same file with all three algorithms and compare the results");
+    auto* cfgW = new QWidget;
+    auto* cv = new QVBoxLayout(cfgW);
+    cv->setContentsMargins(0, 0, 0, 0);
+    auto* f = new QFormLayout;
+    f->addRow("Algorithm:", algo_);
+    f->addRow("File size:", size_);
+    cv->addLayout(f);
+    cv->addWidget(cmpBtn);
+    cv->addWidget(wrapLabel("<i>Demonstration disk: 32 blocks; blocks 0-3 hold metadata, files A, C, E, G and I are already stored "
+                            "and the free space is split into runs of 2, 3, 4 and 2 blocks.</i>"));
+    cv->addStretch(1);
+    step_ = wrapLabel();
+    step_->setTextFormat(Qt::RichText);
+    step_->setMinimumHeight(fontMetrics().height() * 2 + 6);
+    view_ = new BlockAnimView;
+    view_->setLegend({Cell::Meta, Cell::Used, Cell::Free, Cell::Scan, Cell::Candidate, Cell::Allocated, Cell::Index, Cell::Failed});
+    auto* centerW = new QWidget;
+    auto* ccl = new QVBoxLayout(centerW);
+    ccl->setContentsMargins(0, 0, 0, 0);
+    ccl->addWidget(step_);
+    ccl->addWidget(view_, 1);
+    auto* insW = new QWidget;
+    auto* ig = new QFormLayout(insW);
+    QStringList names = {"Required blocks:", "Allocated blocks:", "Free blocks:", "Result:"};
+    for (int i = 0; i < 4; ++i) { stats_[i] = wrapLabel(); ig->addRow(names[i], stats_[i]); }
+    compare_ = wrapLabel();
+    compare_->setTextFormat(Qt::RichText);
+    ig->addRow(compare_);
+    bar_ = new PlaybackBar;
+    bar_->setStopVisible(false);
+    assembleModule(this, header_, cfgW, titledBox("Disk blocks", centerW), titledBox("Result", insW), bar_, nullptr, "File Allocation");
+
+    connect(algo_, &QComboBox::currentIndexChanged, this, [this] { if (!updating_) rebuild(); });
+    connect(size_, &QSpinBox::valueChanged, this, [this] { if (!updating_) rebuild(); });
+    connect(cmpBtn, &QPushButton::clicked, this, [this] { compare(); });
+    connect(bar_, &PlaybackBar::positionChanged, this, [this](int p, bool fwd) { show(p, fwd); });
+    connect(bar_, &PlaybackBar::resetRequested, this, [this] { rebuild(); });
+    rebuild();
+}
+
+void BlockPage::setAlgorithm(AllocStrategy st) { algo_->setCurrentIndex(algo_->findData((int)st)); }
+AllocStrategy BlockPage::algorithm() const { return (AllocStrategy)algo_->currentData().toInt(); }
+void BlockPage::setBlocks(int n) { size_->setValue(n); }
+int BlockPage::blocks() const { return size_->value(); }
+
+bool BlockPage::rebuild() {
+    bar_->pause();
+    anim_ = animateAllocation(algorithm(), size_->value());
+    compare_->clear();
+    shown_ = -1;
+    bar_->setLength((int)anim_.steps.size() - 1);
+    bar_->setPosition(0);
+    header_->setStatus(QString("%1 allocation of %2 block(s): press Run").arg(allocStrategyName(anim_.strategy)).arg(anim_.required));
+    return true;
+}
+
+void BlockPage::show(int pos, bool forward) {
+    if (pos < 0 || pos >= (int)anim_.steps.size()) return;
+    view_->setStep(&anim_.steps[pos], forward && pos == shown_ + 1, bar_->animMs());
+    shown_ = pos;
+    step_->setText(QString("<b>Step %1 / %2:</b> %3").arg(pos).arg(anim_.steps.size() - 1).arg(q(anim_.steps[pos].text).toHtmlEscaped()));
+    bool end = pos == (int)anim_.steps.size() - 1;
+    stats_[0]->setText(QString::number(anim_.required) + (anim_.strategy == AllocStrategy::Indexed ? " data + 1 index" : ""));
+    stats_[1]->setText(end ? QString::number(anim_.allocatedBlocks) : "-");
+    stats_[2]->setText(QString::number(end ? anim_.freeAfter : anim_.freeBefore));
+    stats_[3]->setText(end ? QString("<b style='color:%1'>%2</b>").arg((anim_.ok ? ui::semRunning() : ui::semError()).darker(120).name(),
+                                                                         anim_.ok ? "Success" : "Failed") : "running...");
+    stats_[3]->setTextFormat(Qt::RichText);
+    if (end) header_->setStatus(q(anim_.result), anim_.ok ? QColor() : ui::semError());
+}
+
+QString BlockPage::stepText() const { return step_->text(); }
+
+std::vector<AllocAnimation> BlockPage::compare() {
+    std::vector<AllocAnimation> v;
+    QString t = QString("<b>Comparison for %1 block(s):</b><br>").arg(size_->value());
+    for (AllocStrategy st : {AllocStrategy::Contiguous, AllocStrategy::Linked, AllocStrategy::Indexed}) {
+        v.push_back(animateAllocation(st, size_->value()));
+        const AllocAnimation& a = v.back();
+        t += QString("%1: <b style='color:%2'>%3</b>%4<br>").arg(allocStrategyName(st))
+                 .arg((a.ok ? ui::semRunning() : ui::semError()).darker(120).name(), a.ok ? "fits" : "fails")
+                 .arg(a.ok ? QString(", %1 block(s) used, %2 free left").arg(a.allocatedBlocks).arg(a.freeAfter) : QString(" (not enough suitable free space)"));
+    }
+    compare_->setText(t);
+    area_->logMessage("Storage: compared contiguous / linked / indexed allocation for " + QString::number(size_->value()) + " block(s)");
+    return v;
+}
+
+QString BlockPage::comparisonText() const { return compare_->text(); }
+
+// ======================================================================= File Recovery
 
 RecoveryPage::RecoveryPage(StorageArea* area) : area_(area) {
-    header_ = new ModuleHeader("Recovery Lab",
-        "Deletion frees blocks but (in this teaching model) keeps their bytes until they are reused. Recovery uses deleted "
-        "metadata records or signature carving on the shared virtual disk only - never a real disk.");
-    preset_ = new QComboBox;
-    for (const RecoveryPreset& p : recoveryPresets()) preset_->addItem(q(p.name));
-    auto* bPreset = button("Load preset", "Replaces the shared virtual disk with a deterministic fixture");
-    delPath_ = new QLineEdit("/home/alice/todo.txt");
-    auto* bDel = button("Delete file (unlink)");
-    fill_ = spin(1, 100000, 64, "Size of the new file that reuses free blocks");
-    auto* bFill = button("Overwrite: create a new file", "A new file takes the lowest free blocks, destroying old contents there");
-    auto* bLose = button("Lose metadata of the record", "Simulates a lost journal / reused inode record: only carving can help then");
-    auto* bCarve = button("Carve free blocks", "Scans free blocks for the synthetic OSF1 signature");
-    restorePath_ = new QLineEdit("/recovered/restored.txt");
-    auto* bRestore = button("Restore into a new file", "Never overwrites an existing file; blocks that still hold evidence are not used");
-    auto* note = new QLabel("Teaching model: real filesystems may zero, trim or relocate blocks (SSDs!), so recovery is usually less likely "
-                            "than here. A matching signature alone never proves integrity.");
-    note->setWordWrap(true);
+    header_ = new ModuleHeader("File Recovery",
+        "What happens to a deleted file: its blocks become free but keep the old bytes until another file reuses them. "
+        "Choose a scenario and press Run. Shown on a separate simulation disk - your files are not changed.");
+    scen_ = new QButtonGroup(this);
     auto* cfgW = new QWidget;
-    auto* cf = new QFormLayout(cfgW);
-    cf->addRow("Preset:", preset_);
-    cf->addRow(bPreset);
-    cf->addRow("Delete:", delPath_);
-    cf->addRow(bDel);
-    cf->addRow("New file bytes:", fill_);
-    cf->addRow(bFill);
-    cf->addRow(bLose);
-    cf->addRow(bCarve);
-    cf->addRow("Restore as:", restorePath_);
-    cf->addRow(bRestore);
-    cf->addRow(note);
-
-    grid_ = new DiskGridView;
-    grid_->setFs(&area_->fs());
-
-    cands_ = table({"#", "Source", "Name (metadata)", "Size", "Classification", "Recoverable bytes"});
-    evidence_ = table({"Logical", "Block", "Gen at deletion", "Gen now", "State"});
-    cls_ = new QLabel;
-    cls_->setWordWrap(true);
-    explain_ = new QLabel;
-    explain_->setWordWrap(true);
-    preview_ = new QPlainTextEdit;
-    preview_->setReadOnly(true);
-    preview_->setPlaceholderText("Recovered bytes (overwritten regions shown as '?')");
+    auto* cv = new QVBoxLayout(cfgW);
+    cv->setContentsMargins(0, 0, 0, 0);
+    cv->addWidget(new QLabel("<b>Scenario</b>"));
+    for (RecoveryScenario sc : {RecoveryScenario::FullyRecoverable, RecoveryScenario::PartiallyRecoverable, RecoveryScenario::Unrecoverable}) {
+        auto* b = new QPushButton(recoveryScenarioName(sc));
+        b->setCheckable(true);
+        b->setMinimumHeight(fontMetrics().height() * 2);
+        scen_->addButton(b, (int)sc);
+        cv->addWidget(b);
+    }
+    explain_ = wrapLabel();
+    explain_->setTextFormat(Qt::RichText);
+    cv->addWidget(explain_);
+    cv->addStretch(1);
+    step_ = wrapLabel();
+    step_->setTextFormat(Qt::RichText);
+    step_->setMinimumHeight(fontMetrics().height() * 2 + 6);
+    view_ = new BlockAnimView;
+    view_->setLegend({Cell::Original, Cell::Deleted, Cell::Recovered, Cell::Overwritten, Cell::Used, Cell::Free, Cell::Meta});
+    auto* centerW = new QWidget;
+    auto* ccl = new QVBoxLayout(centerW);
+    ccl->setContentsMargins(0, 0, 0, 0);
+    ccl->addWidget(step_);
+    ccl->addWidget(view_, 1);
     auto* insW = new QWidget;
     auto* il = new QVBoxLayout(insW);
     il->setContentsMargins(0, 0, 0, 0);
-    il->addWidget(new QLabel("<b>Deleted-file candidates</b>"));
-    il->addWidget(cands_, 2);
-    il->addWidget(cls_);
-    il->addWidget(explain_);
-    il->addWidget(new QLabel("<b>Block evidence (before / after)</b>"));
-    il->addWidget(evidence_, 2);
-    il->addWidget(new QLabel("<b>Candidate preview</b>"));
+    auto* f = new QFormLayout;
+    QStringList names = {"Original file:", "Original size:", "Recoverable data:", "Recovery:", "Status:"};
+    for (int i = 0; i < 5; ++i) { res_[i] = wrapLabel(); res_[i]->setTextFormat(Qt::RichText); f->addRow(names[i], res_[i]); }
+    il->addLayout(f);
+    restoreBtn_ = new QPushButton("Restore to /recovered");
+    restoreBtn_->setToolTip("Write the recovered bytes into a NEW file in /recovered on the simulation disk");
+    il->addWidget(restoreBtn_);
+    il->addWidget(new QLabel("<b>Recovered content</b> (? = lost byte)"));
+    preview_ = new QPlainTextEdit;
+    preview_->setReadOnly(true);
     il->addWidget(preview_, 1);
+    bar_ = new PlaybackBar;
+    bar_->setStopVisible(false);
+    assembleModule(this, header_, cfgW, titledBox("Disk blocks", centerW), titledBox("Recovery result", insW), bar_, nullptr, "File Recovery");
 
-    auto* bottom = new QTabWidget;
-    log_ = new QPlainTextEdit;
-    log_->setReadOnly(true);
-    bottom->addTab(log_, "Recovery log");
-
-    assembleModule(this, header_, cfgW, titledBox("Virtual disk (green frame = intact evidence, red cross = overwritten)", grid_),
-                   titledBox("Inspector", insW), nullptr, bottom);
-
-    connect(area_, &StorageArea::changed, this, &RecoveryPage::refresh);
-    connect(bPreset, &QPushButton::clicked, this, [this] { loadPreset(preset_->currentIndex()); });
-    connect(bDel, &QPushButton::clicked, this, [this] { deleteFile(delPath_->text().trimmed()); });
-    connect(bFill, &QPushButton::clicked, this, [this] { overwrite(fill_->value()); });
-    connect(bLose, &QPushButton::clicked, this, [this] { loseMetadata(); });
-    connect(bCarve, &QPushButton::clicked, this, [this] { carve(); });
-    connect(bRestore, &QPushButton::clicked, this, [this] { restore(restorePath_->text().trimmed()); });
-    connect(cands_, &QTableWidget::cellClicked, this, [this](int r, int) { selectCandidate(r); });
+    connect(scen_, &QButtonGroup::idClicked, this, [this](int id) {
+        if (loading_) return;
+        RecoveryScenario sc = (RecoveryScenario)id;
+        if (!(loader_ ? loader_(sc) : setScenario(sc)) && anim_) {
+            loading_ = true;
+            scen_->button((int)anim_->scenario)->setChecked(true);
+            loading_ = false;
+        }
+    });
+    connect(bar_, &PlaybackBar::positionChanged, this, [this](int p, bool fwd) { show(p, fwd); });
+    connect(bar_, &PlaybackBar::resetRequested, this, [this] { if (anim_) setScenario(anim_->scenario); });
+    connect(restoreBtn_, &QPushButton::clicked, this, [this] { restore(); });
+    setScenario(RecoveryScenario::FullyRecoverable);
 }
 
-bool RecoveryPage::loadPreset(int i) {
-    if (i < 0 || i >= (int)recoveryPresets().size()) return false;
-    VirtualFs fs;
-    loadRecoveryPreset(fs, i);
-    carved_.clear();
-    selRow_ = -1;
-    area_->replaceFs(fs, "recovery preset: " + q(recoveryPresets()[i].name));
-    log_->appendPlainText(QString("Preset '%1': %2").arg(q(recoveryPresets()[i].name), q(recoveryPresets()[i].description)));
-    header_->setStatus("Preset: " + q(recoveryPresets()[i].description), ui::semReady());
-    if (i == 3) carve();
-    selectCandidate(0);
+int RecoveryPage::scenarioButtonCount() const { return (int)scen_->buttons().size(); }
+
+bool RecoveryPage::setScenario(RecoveryScenario sc) {
+    bar_->pause();
+    anim_ = std::make_unique<RecoveryAnimation>(animateRecovery(sc));
+    loading_ = true;
+    if (auto* b = scen_->button((int)sc)) b->setChecked(true);
+    loading_ = false;
+    QString what = sc == RecoveryScenario::FullyRecoverable ? "The file is deleted and nothing is written afterwards: every block still holds its data."
+                 : sc == RecoveryScenario::PartiallyRecoverable ? "After the deletion a small new file reuses one of the freed blocks."
+                                                                : "After the deletion a new file of the same size reuses every freed block.";
+    explain_->setText(QString("<b>%1</b><br>%2").arg(recoveryScenarioName(sc), what));
+    preview_->clear();
+    shown_ = -1;
+    bar_->setLength((int)anim_->steps.size() - 1);
+    bar_->setPosition(0);
+    header_->setStatus(QString("%1: press Run").arg(recoveryScenarioName(sc)));
+    area_->logMessage(QString("Storage: recovery scenario %1").arg(recoveryScenarioName(sc)));
     return true;
 }
 
-bool RecoveryPage::deleteFile(const QString& path) {
-    FsResult r = area_->fs().unlink(s(path));
-    log_->appendPlainText(q(r.message));
-    area_->report(r, "delete " + path);
-    if (r.ok()) selectCandidate(candidateCount() - 1 - (int)carved_.size());
-    return r.ok();
-}
-
-bool RecoveryPage::overwrite(int bytes) {
-    VirtualFs& fs = area_->fs();
-    QString p;
-    for (int k = 1; k < 1000; ++k) { p = QString("/tmp/overwrite%1.bin").arg(k); if (!fs.resolveAs(0, s(p)).ok()) break; }
-    int old = fs.currentUser();
-    fs.setCurrentUser(0);
-    FsResult r = fs.create(s(p), 0644, std::string(bytes, 'W'));
-    fs.setCurrentUser(old);
-    log_->appendPlainText(q(r.message));
-    area_->report(r, "overwrite " + p);
-    if (selRow_ >= 0) selectCandidate(selRow_);
-    return r.ok();
-}
-
-bool RecoveryPage::carve() {
-    carved_ = area_->fs().carve();
-    log_->appendPlainText(QString("Carving: %1 signature candidate(s) found in free blocks").arg(carved_.size()));
-    refresh();
-    return true;
-}
-
-bool RecoveryPage::loseMetadata() {
-    const auto& d = area_->fs().deleted();
-    int rec = selRow_ >= 0 && selRow_ < (int)d.size() ? selRow_ : (int)d.size() - 1;
-    if (rec < 0) { header_->setStatus("No deleted record to lose", ui::semError()); return false; }
-    area_->fs().loseMetadata(rec);
-    log_->appendPlainText(QString("Metadata of record #%1 lost: name, size and block list are no longer known").arg(rec));
-    area_->notifyChanged();
-    selectCandidate(rec);
-    return true;
-}
-
-int RecoveryPage::candidateCount() const { return (int)area_->fs().deleted().size() + (int)carved_.size(); }
-
-void RecoveryPage::selectCandidate(int row) {
-    int nd = (int)area_->fs().deleted().size();
-    if (row < 0 || row >= candidateCount()) { selRow_ = -1; report_ = RecoveryReport(); showReport(); return; }
-    selRow_ = row;
-    report_ = row < nd ? area_->fs().analyse(row) : carved_[row - nd].report;
-    if (row < nd) {
-        const DeletedRecord& d = area_->fs().deleted()[row];
-        QString base = q(d.path).section('/', -1);
-        restorePath_->setText("/recovered/" + (d.metadataAvailable ? base : QString("record%1").arg(row)) + ".rec");
-    } else restorePath_->setText(QString("/recovered/carved%1.osf").arg(row - nd));
-    cands_->selectRow(row);
-    showReport();
-}
-
-void RecoveryPage::showReport() {
-    const VirtualFs& fs = area_->fs();
-    std::map<int, bool> ev;
-    evidence_->setRowCount(0);
-    int nd = (int)fs.deleted().size();
-    for (const BlockEvidence& e : report_.blocks) {
-        ev[e.block] = e.intact;
-        int r = evidence_->rowCount();
-        evidence_->insertRow(r);
-        QString genThen = "-";
-        if (selRow_ >= 0 && selRow_ < nd && e.logical < (int)fs.deleted()[selRow_].gens.size()) genThen = QString::number(fs.deleted()[selRow_].gens[e.logical]);
-        setRow(evidence_, r, {QString::number(e.logical), QString::number(e.block), genThen, QString::number(fs.blocks()[e.block].gen),
-                              (e.intact ? "intact: " : "overwritten: ") + q(e.reason)});
-        ui::shade(evidence_->item(r, 4), e.intact ? ui::lightGreen() : ui::lightRed());
-    }
-    grid_->setEvidence(ev);
-    if (selRow_ < 0) {
-        cls_->setText(candidateCount() == 0 ? "No deleted files on this disk yet: delete a file, or load a preset."
-                                            : "Select a candidate in the table.");
-        explain_->clear();
+void RecoveryPage::show(int pos, bool forward) {
+    if (!anim_ || pos < 0 || pos >= (int)anim_->steps.size()) return;
+    view_->setStep(&anim_->steps[pos], forward && pos == shown_ + 1, bar_->animMs());
+    shown_ = pos;
+    const RecoveryAnimation& a = *anim_;
+    step_->setText(QString("<b>Step %1 / %2:</b> %3").arg(pos).arg(a.steps.size() - 1).arg(q(a.steps[pos].text).toHtmlEscaped()));
+    bool end = pos == (int)a.steps.size() - 1;
+    res_[0]->setText(q(a.fileName));
+    res_[1]->setText(QString("%1 bytes in %2 blocks").arg(a.fileSize).arg(a.report.blocks.size()));
+    if (end) {
+        QColor c = a.report.cls == RecoveryClass::Full ? ui::semRunning() : a.report.cls == RecoveryClass::Partial ? ui::semWaiting() : ui::semError();
+        QString st = a.report.cls == RecoveryClass::Full ? "Fully recoverable" : a.report.cls == RecoveryClass::Partial ? "Partially recoverable" : "Unrecoverable";
+        res_[2]->setText(QString("%1 of %2 bytes").arg(a.report.recoverableBytes).arg(a.report.totalBytes));
+        res_[3]->setText(QString("<b>%1 %</b>").arg(a.percent));
+        res_[4]->setText(QString("<b style='color:%1'>%2</b>").arg(c.darker(115).name(), st));
+        preview_->setPlainText(q(a.report.preview));
+        header_->setStatus(q(a.steps.back().text), a.report.cls == RecoveryClass::Unrecoverable ? ui::semError() : QColor());
+    } else {
+        for (int i = 2; i < 5; ++i) res_[i]->setText("<i>after the scan</i>");
         preview_->clear();
-        return;
     }
-    QColor c = report_.cls == RecoveryClass::Full ? ui::hitColor() : report_.cls == RecoveryClass::Unrecoverable ? ui::faultColor() : ui::semWaiting();
-    cls_->setText(QString("<b style='color:%1'>%2</b> (%3) - %4 of %5 bytes recoverable%6").arg(c.name(), recoveryClassName(report_.cls), q(report_.source))
-                      .arg(report_.recoverableBytes).arg(report_.totalBytes).arg(report_.verified ? ", verified against the original checksum" : ", not verified"));
-    explain_->setText(q(report_.explanation));
-    QString pv;
-    for (char ch : report_.preview) pv += (ch >= 32 && ch < 127) || ch == '\n' ? QChar(ch) : QChar('.');
-    preview_->setPlainText(pv);
+    restoreBtn_->setEnabled(end && a.report.recoverableBytes > 0);
 }
 
-FsResult RecoveryPage::restore(const QString& newPath) {
-    if (selRow_ < 0) { FsResult r; r.err = FsErr::Inval; r.message = "select a candidate first"; header_->setStatus(q(r.message), ui::semError()); return r; }
-    RecoveryReport keep = report_;
-    FsResult r = area_->fs().restore(keep, s(newPath));
-    log_->appendPlainText(q(r.message));
-    if (!r.ok() && r.err == FsErr::NoSpc) log_->appendPlainText("Preview only: the recovered bytes are shown in the inspector; the image was not changed.");
-    header_->setStatus(q(r.message), r.ok() ? ui::hitColor().darker(130) : ui::semError());
-    area_->report(r, "restore " + newPath);
-    selectCandidate(selRow_);
+FsResult RecoveryPage::restore() {
+    if (!anim_) { FsResult r; r.err = FsErr::Inval; r.message = "no scenario"; return r; }
+    FsResult r = restoreRecovered(*anim_);
+    QString msg = r.ok() ? QString("Recovered data written to %1 on the simulation disk").arg(q(r.data)) : "Restore failed: " + q(r.message);
+    header_->setStatus(msg, r.ok() ? QColor() : ui::semError());
+    area_->logMessage("Storage: " + msg);
     return r;
 }
 
-void RecoveryPage::refresh() {
-    updating_ = true;
-    const VirtualFs& fs = area_->fs();
-    grid_->refresh();
-    const auto& d = fs.deleted();
-    cands_->setRowCount((int)(d.size() + carved_.size()));
-    for (int i = 0; i < (int)d.size(); ++i) {
-        RecoveryReport r = fs.analyse(i);
-        setRow(cands_, i, {QString::number(i), "deleted record", d[i].metadataAvailable ? q(d[i].path) : "(metadata lost)",
-                           d[i].metadataAvailable ? QString::number(d[i].size) : "?", recoveryClassName(r.cls) + QString(d[i].restored ? " (restored)" : ""),
-                           QString::number(r.recoverableBytes)});
-    }
-    for (int k = 0; k < (int)carved_.size(); ++k) {
-        const CarveCandidate& c = carved_[k];
-        int row = (int)d.size() + k;
-        setRow(cands_, row, {QString::number(row), QString("carved at block %1").arg(c.startBlock), "(unknown: no metadata)",
-                             QString::number(c.report.totalBytes), recoveryClassName(c.report.cls), QString::number(c.report.recoverableBytes)});
-    }
-    updating_ = false;
-    if (selRow_ >= candidateCount()) selRow_ = -1;
-    if (selRow_ >= 0) {
-        int nd = (int)d.size();
-        report_ = selRow_ < nd ? fs.analyse(selRow_) : carved_[selRow_ - nd].report;
-    }
-    showReport();
+QString RecoveryPage::resultText() const {
+    QString t;
+    for (int i = 0; i < 5; ++i) t += res_[i]->text() + "\n";
+    return t;
 }
+
+QString RecoveryPage::stepText() const { return step_->text(); }

@@ -3,7 +3,7 @@
 Every module and sub-module of OS-Sim has a prominent **Load Sample** button at the top of its
 configuration panel. It opens the samples of *that* module only, grouped into categories. Loading a
 sample fills the inputs (and clears old results); it never starts the simulation unless you choose
-**Load && Run** in the *Browse samples* dialog. 186 samples in 25 modules (the 6 of Processes > System Call Laboratory are its own six simulation buttons; that page has no extra Load Sample button).
+**Load && Run** in the *Browse samples* dialog. 171 samples in 25 modules (Processes > System Call Laboratory and Storage & Files > File Recovery use their own buttons - six simulations and three scenarios - as the selector, so those two pages have no extra Load Sample button).
 
 ## Load Sample vs Load File
 
@@ -316,47 +316,24 @@ Disk [disk] - 16 sample(s)
     - Textbook queue with C-LOOK  (C-LOOK)
   Advanced Scenarios
     - Algorithm comparison (all six)  (Compare all six)
-Storage & Files > File Explorer [storage.explorer] - 5 sample(s)
+Storage & Files > File Management [storage.explorer] - 2 sample(s)
   Basic Examples
-    - Sample directory hierarchy  (Virtual filesystem)
-    - File creation and deletion  (Virtual filesystem)
-  Algorithm-Specific Examples
-    - Hard links  (Hard link)
-    - Symbolic links  (Symbolic link)
-  Advanced Scenarios
-    - File descriptors  (File descriptors)
-Storage & Files > Access Control [storage.access] - 10 sample(s)
+    - Sample folders and files  (Virtual file manager)
+    - Empty disk  (Virtual file manager)
+Storage & Files > File Permissions [storage.access] - 3 sample(s)
   Basic Examples
-    - Owner, group and others  (rwx permission bits)
-    - Read, write and execute bits  (rwx permission bits)
-  Special Cases
-    - Permission denied  (Access check)
-  Permission presets
-    - Private file (600)  (chmod)
-    - Shared-group file (660, group staff)  (chmod)
-    - Public readable file (644)  (chmod)
-    - Private directory (700)  (chmod)
-    - Group directory (770, group staff)  (chmod)
-    - Traverse-only directory (711)  (chmod)
-    - List-only directory (744)  (chmod)
-Storage & Files > Block Allocation [storage.blocks] - 7 sample(s)
+    - Private file (600)  (rwx permission bits)
+    - Group file (660)  (rwx permission bits)
+    - File inside a private folder  (Folder permissions)
+Storage & Files > File Allocation [storage.blocks] - 4 sample(s)
   Basic Examples
-    - Contiguous allocation (sample disk)  (Contiguous)
-    - Linked allocation (sample disk)  (Linked)
-    - Indexed allocation (sample disk)  (Indexed)
-  Fragmentation and limits
-    - Contiguous fails despite enough free space  (Contiguous / Linked / Indexed)
-    - Largest file (index limit)  (Contiguous / Linked / Indexed)
-  Advanced Scenarios
-    - Growing files (extend in place or relocate)  (Contiguous / Linked / Indexed)
-    - Many small files (metadata overhead)  (Contiguous / Linked / Indexed)
-Storage & Files > Recovery Lab [storage.recovery] - 5 sample(s)
-  Basic Examples
-    - Intact deleted file  (Metadata recovery)
-    - Partially overwritten  (Metadata recovery)
-    - Fully overwritten  (Metadata recovery)
-  Advanced Scenarios
-    - Metadata lost: signature carving  (Signature carving)
-  Special Cases
-    - Hard link and open descriptor  (Metadata recovery)
+    - Contiguous: first fit  (Contiguous)
+    - Contiguous: not enough consecutive space  (Contiguous)
+    - Linked allocation  (Linked)
+    - Indexed allocation  (Indexed)
+Storage & Files > File Recovery [storage.recovery] - 3 sample(s)
+  Scenarios
+    - Fully Recoverable  (File recovery)
+    - Partially Recoverable  (File recovery)
+    - Unrecoverable  (File recovery)
 ```

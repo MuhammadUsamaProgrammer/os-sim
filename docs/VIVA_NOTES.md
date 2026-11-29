@@ -396,8 +396,8 @@ a worker thread, and `apps/ossim_helper.cpp` performs real system calls on its o
 56. **Inode vs directory entry?** The inode holds metadata and the block list; a directory entry is just a name that
     points to an inode. Hard links are two names for one inode, so the link count is 2 (`/pub/readme.txt`).
 
-57. **Why can a file survive `unlink`?** The data is freed only when the link count AND the open references are 0. In
-    the Recovery Lab preset 5 both names are removed but a process still has it open; `close` releases it.
+57. **Why can a file survive `unlink`?** The data is freed only when the link count AND the open references are 0
+    (`VirtualFs::releaseInodeIfUnused`, tested in `test_vfs`): a file that is still open keeps its blocks until `close`.
 
 58. **Why can bob not read a public 644 file in `/home/alice`?** Path resolution needs x (search) on every directory;
     `/home/alice` is 700, so the lookup fails before the file's bits are even checked.
@@ -505,3 +505,26 @@ The GUI only shows snapshots (`SysLab::stateAt(step)`), so Previous restores an 
     continues running (Orphan Process).
 88. **Orphan vs zombie?** Zombie: the child is dead, the parent alive. Orphan: the parent is dead, the child alive.
 89. **Is any real process created?** No. All processes and PIDs are simulated by the interpreter.
+
+## Part G: Storage & Files (simplified pages; guide: `docs/STORAGE.md`)
+
+- *File Management* calls `VirtualFs::create / mkdir / readFile / writeFile / rename / copy / unlink / rmdir` as the
+  chosen user, so the permission rules decide every operation.
+- *File Permissions* changes the bits with `chmod` (as the owner) and asks `VirtualFs::checkAccess(uid, path, op)`,
+  which applies exactly one class (`accessClass`) and checks search permission on every folder of the path.
+- *File Allocation* replays the engine's free-space search (`animateAllocation` in `core/fsanim.cpp`) and checks it
+  against the blocks the engine really allocates.
+- *File Recovery* derives its steps from the deleted-inode record, block generations and `VirtualFs::analyse()`.
+
+96. **Why can contiguous allocation fail when enough blocks are free?** It needs ONE run of consecutive free blocks;
+    the demonstration disk has 11 free blocks but the longest run is 4, so a 5-block file fails (external fragmentation).
+97. **What does linked allocation store in each block?** A pointer to the next block (here the last 4 bytes; -1 at
+    the end), so any free blocks can be used, but reaching block k means following k pointers.
+98. **What is the index block?** One block that lists the physical block of every logical block of the file: direct
+    access to any block, at the cost of one extra block (and a size limit of one index block's pointers).
+99. **Why is a deleted file sometimes recoverable?** Deletion only removes the name and marks the blocks free; the
+    bytes stay until another file reuses the blocks. Recovery checks which blocks were not reused since the deletion.
+100. **Why is the recovery percentage computed from bytes?** Blocks hold different amounts of the file (the last one
+    is only partly used): losing the first 64-byte block of a 150-byte file loses 43 %, not one third.
+101. **Why does bob get "denied" although the Others-read bit is set?** To open `/shared/plan.txt` he must first enter
+    `/shared` (x permission on the folder), which is 770 - folder permissions are checked along the whole path.

@@ -1,171 +1,169 @@
-// StorageViews.cpp - disk block grid (see StorageViews.h).
+// StorageViews.cpp - the animated block grid of File Allocation and File Recovery.
 #include "StorageViews.h"
-#include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <cmath>
-#include "ModuleKit.h"
 #include "Style.h"
-#include "vfs.h"
+#include "Theme.h"
 
-DiskGridView::DiskGridView(QWidget* parent) : QWidget(parent) {
-    anim_.setStartValue(1.0);
-    anim_.setEndValue(0.0);
-    anim_.setDuration(700);
-    connect(&anim_, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) { flashT_ = v.toDouble(); update(); });
-    setMouseTracking(false);
-}
-
-void DiskGridView::setFs(const VirtualFs* fs) {
-    fs_ = fs;
-    lastGen_.clear();
-    highlight_ = -1;
-    evidence_.clear();
-    refresh();
-}
-
-void DiskGridView::refresh() {
-    flash_.clear();
-    if (fs_) {
-        const auto& b = fs_->blocks();
-        bool any = false;
-        flash_.assign(b.size(), false);
-        if (lastGen_.size() == b.size())
-            for (size_t i = 0; i < b.size(); ++i) if (b[i].gen != lastGen_[i]) { flash_[i] = true; any = true; }
-        lastGen_.clear();
-        for (const Block& x : b) lastGen_.push_back(x.gen);
-        if (any) { anim_.stop(); anim_.start(); }
+// Semantic colours (always shown together with a text legend).
+QColor cellColor(Cell c) {
+    switch (c) {
+        case Cell::Meta: return QColor("#6b7280");
+        case Cell::Free: return ui::darkTheme() ? QColor("#3a3d42") : QColor("#ffffff");
+        case Cell::Used: return QColor("#bab0ac");
+        case Cell::Scan: return QColor("#edc948");
+        case Cell::Candidate: return QColor("#f28e2b");
+        case Cell::Allocated: return QColor("#59a14f");
+        case Cell::Index: return QColor("#b07aa1");
+        case Cell::Failed: return QColor("#e15759");
+        case Cell::Original: return QColor("#4e79a7");
+        case Cell::Deleted: return QColor("#f28e2b");
+        case Cell::Overwritten: return QColor("#e15759");
+        case Cell::Recovered: return QColor("#59a14f");
     }
+    return Qt::gray;
+}
+
+QString cellName(Cell c) {
+    switch (c) {
+        case Cell::Meta: return "Metadata";
+        case Cell::Free: return "Free";
+        case Cell::Used: return "Other files";
+        case Cell::Scan: return "Checked";
+        case Cell::Candidate: return "Free run";
+        case Cell::Allocated: return "New file";
+        case Cell::Index: return "Index block";
+        case Cell::Failed: return "Not usable";
+        case Cell::Original: return "Original file";
+        case Cell::Deleted: return "Deleted data (still there)";
+        case Cell::Overwritten: return "Overwritten / lost";
+        case Cell::Recovered: return "Recovered";
+    }
+    return "";
+}
+
+BlockAnimView::BlockAnimView(QWidget* parent) : QWidget(parent) {
+    anim_.setStartValue(0.0);
+    anim_.setEndValue(1.0);
+    anim_.setEasingCurve(QEasingCurve::InOutQuad);
+    connect(&anim_, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) { t_ = v.toDouble(); update(); });
+    setAccessibleName("Disk blocks");
+}
+
+void BlockAnimView::setLegend(const std::vector<Cell>& cells) { legend_ = cells; update(); }
+
+void BlockAnimView::clear() { has_ = false; update(); }
+
+void BlockAnimView::setStep(const FsAnimStep* s, bool animate, int animMs) {
+    if (!s) { clear(); return; }
+    std::vector<QColor> old;
+    if (has_ && cur_.cells.size() == s->cells.size())
+        for (size_t i = 0; i < cur_.cells.size(); ++i) {
+            QColor a = from_.size() == cur_.cells.size() ? from_[i] : cellColor(cur_.cells[i]), b = cellColor(cur_.cells[i]);
+            old.push_back(QColor::fromRgbF(a.redF() + (b.redF() - a.redF()) * t_, a.greenF() + (b.greenF() - a.greenF()) * t_,
+                                           a.blueF() + (b.blueF() - a.blueF()) * t_));
+        }
+    cur_ = *s;
+    has_ = true;
+    from_ = old;
+    anim_.stop();
+    if (animate && animMs > 0 && !from_.empty()) { t_ = 0; anim_.setDuration(animMs); anim_.start(); }
+    else { t_ = 1; from_.clear(); }
     update();
 }
 
-void DiskGridView::setHighlight(int inode) { highlight_ = inode; update(); }
-void DiskGridView::setEvidence(const std::map<int, bool>& e) { evidence_ = e; update(); }
-
-int DiskGridView::cols() const {
-    if (!fs_) return 1;
-    int n = fs_->blockCount();
-    double ratio = std::max(0.5, double(width()) / std::max(1, height() - 40));
-    int c = (int)std::ceil(std::sqrt(n * ratio));
-    return std::max(4, std::min(n, c));
+// Cell rectangle: 8 blocks per row, square cells scaled to the widget (legend at the bottom).
+QRectF BlockAnimView::cell(int b, int n) const {
+    const int cols = 8;
+    int rows = (n + cols - 1) / cols;
+    double legendH = fontMetrics().height() * 2.6;
+    double side = std::min((width() - 20.0) / cols, (height() - 16.0 - legendH) / std::max(1, rows));
+    side = std::max(12.0, side);
+    double x0 = (width() - side * cols) / 2;
+    return QRectF(x0 + (b % cols) * side + 3, 8 + (b / cols) * side + 3, side - 6, side - 6);
 }
 
-QRectF DiskGridView::cell(int b) const {
-    int c = cols();
-    int rows = (fs_->blockCount() + c - 1) / c;
-    double top = 22, bottom = 34;
-    double cw = (width() - 8.0) / c, ch = std::max(8.0, (height() - top - bottom) / rows);
-    double s = std::min(cw, ch * 1.6);
-    return QRectF(4 + (b % c) * cw, top + (b / c) * ch, std::min(cw, s) - 2, ch - 2);
-}
-
-int DiskGridView::blockAt(const QPoint& p) const {
-    if (!fs_) return -1;
-    for (int b = 0; b < fs_->blockCount(); ++b) if (cell(b).contains(p)) return b;
-    return -1;
-}
-
-void DiskGridView::mousePressEvent(QMouseEvent* e) {
-    int b = blockAt(e->pos());
-    if (b >= 0) emit blockClicked(b);
-}
-
-void DiskGridView::paintEvent(QPaintEvent*) {
+void BlockAnimView::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
-    QColor ink = palette().color(QPalette::WindowText);
-    p.setPen(ink);
-    QFont f = font();
-    p.drawText(QRectF(4, 0, width() - 8, 20), Qt::AlignLeft | Qt::AlignVCenter,
-               title_.isEmpty() ? QString("Virtual disk") : title_);
-    if (!fs_) { p.drawText(rect(), Qt::AlignCenter, "No virtual disk"); return; }
-    const auto& blocks = fs_->blocks();
-    const Inode* hl = fs_->inode(highlight_);
-    std::map<int, int> logical;
-    if (hl) for (size_t i = 0; i < hl->blocks.size(); ++i) logical[hl->blocks[i]] = (int)i;
-    f.setPointSizeF(std::max(6.0, f.pointSizeF() * 0.8));
-    p.setFont(f);
-    for (int b = 0; b < (int)blocks.size(); ++b) {
-        const Block& x = blocks[b];
-        QRectF r = cell(b);
-        QColor bg;
-        QString label;
-        switch (x.kind) {
-            case BlockKind::Meta: bg = QColor("#5f6368"); label = b == 0 ? "SB" : b == 1 ? "BM" : "IT"; break;
-            case BlockKind::Free: {
-                bool old = false;
-                for (uint8_t c : x.bytes) if (c) { old = true; break; }
-                bg = old ? QColor("#ece6d6") : QColor("#fafafa");
-                break;
-            }
-            case BlockKind::Data: bg = ui::pidColor(x.owner).lighter(125); break;
-            case BlockKind::Index: bg = ui::pidColor(x.owner).darker(115); label = "I"; break;
-        }
-        p.setPen(QPen(QColor("#9aa0a6"), 1));
-        p.setBrush(bg);
-        p.drawRect(r);
-        if (!flash_.empty() && flash_[b] && flashT_ > 0) {
-            QColor fl = QColor("#ffd54f");
-            fl.setAlphaF(0.85 * flashT_);
-            p.fillRect(r, fl);
-        }
-        if (hl && (logical.count(b) || b == hl->indexBlock)) {
-            p.setPen(QPen(ink, 2.2));
-            p.setBrush(Qt::NoBrush);
-            p.drawRect(r.adjusted(1, 1, -1, -1));
-            label = b == hl->indexBlock ? "I" : QString::number(logical[b]);
-        }
-        auto ev = evidence_.find(b);
-        if (ev != evidence_.end()) {
-            QColor c = ev->second ? ui::hitColor() : ui::faultColor();
-            p.setPen(QPen(c, 3));
-            p.setBrush(Qt::NoBrush);
-            p.drawRect(r.adjusted(2, 2, -2, -2));
-            if (!ev->second) { p.drawLine(r.topLeft() + QPointF(4, 4), r.bottomRight() - QPointF(4, 4)); }
-        }
-        p.setPen(x.kind == BlockKind::Meta ? QColor(Qt::white) : ui::darkInk());
-        if (r.height() > 14 && r.width() > 16) {
-            QString t = label.isEmpty() ? QString::number(b) : label;
-            if (label.isEmpty()) p.setPen(QColor("#80868b"));
-            p.drawText(r, Qt::AlignCenter, t);
-        }
-    }
-    // strategy structure of the selected file
-    if (hl && hl->blocks.size() > 0) {
-        if (fs_->strategy() == AllocStrategy::Linked) {
-            p.setPen(QPen(ink, 1.6));
-            for (size_t i = 0; i + 1 < hl->blocks.size(); ++i) {
-                QPointF a = cell(hl->blocks[i]).center(), c = cell(hl->blocks[i + 1]).center();
-                p.drawLine(a, c);
-                QLineF l(c, a);
-                l.setLength(7);
-                QLineF w1 = l, w2 = l;
-                w1.setAngle(l.angle() + 25);
-                w2.setAngle(l.angle() - 25);
-                p.drawLine(w1);
-                p.drawLine(w2);
-            }
-        } else if (fs_->strategy() == AllocStrategy::Indexed && hl->indexBlock >= 0) {
-            p.setPen(QPen(ink, 1.1, Qt::DashLine));
-            QPointF a = cell(hl->indexBlock).center();
-            for (int b : hl->blocks) p.drawLine(a, cell(b).center());
-        }
-    }
-    // legend
-    double y = height() - 30;
-    struct L { QColor c; const char* t; };
-    const L items[] = {{QColor("#5f6368"), "metadata"}, {QColor("#fafafa"), "free"}, {QColor("#ece6d6"), "free, old bytes kept"},
-                       {ui::pidColor(3).lighter(125), "data (colour = inode)"}, {ui::pidColor(3).darker(115), "index"}};
-    double x = 4;
-    QFontMetrics fm(f);
-    for (const L& it : items) {
-        double w = 12 + fm.horizontalAdvance(it.t) + 12;
-        if (x + w > width()) { x = 4; y += 14; }
-        p.setPen(QColor("#9aa0a6"));
-        p.setBrush(it.c);
-        p.drawRect(QRectF(x, y + 2, 10, 10));
+    p.fillRect(rect(), palette().base());
+    QColor ink = palette().text().color();
+    if (!has_) {
         p.setPen(ink);
-        p.drawText(QPointF(x + 14, y + 11), it.t);
+        p.drawText(rect(), Qt::AlignCenter, "No simulation");
+        return;
+    }
+    int n = (int)cur_.cells.size();
+    QFont f = font();
+    for (int b = 0; b < n; ++b) {
+        QRectF r = cell(b, n);
+        QColor target = cellColor(cur_.cells[b]);
+        QColor c = target;
+        if (t_ < 1 && b < (int)from_.size()) {
+            const QColor& a = from_[b];
+            c = QColor::fromRgbF(a.redF() + (target.redF() - a.redF()) * t_, a.greenF() + (target.greenF() - a.greenF()) * t_,
+                                 a.blueF() + (target.blueF() - a.blueF()) * t_);
+        }
+        p.setPen(QPen(ink.lightness() > 128 ? QColor(255, 255, 255, 60) : QColor(0, 0, 0, 60), 1));
+        p.setBrush(c);
+        p.drawRoundedRect(r, 4, 4);
+        // block number (small, top-left) and the label (centre)
+        bool darkCell = c.lightness() < 140;
+        QColor txt = darkCell ? QColor(Qt::white) : ui::darkInk();
+        f.setPointSizeF(std::max(6.0, r.height() * 0.17));
+        f.setBold(false);
+        p.setFont(f);
+        p.setPen(txt);
+        p.drawText(r.adjusted(3, 1, -2, -2), Qt::AlignLeft | Qt::AlignTop, QString::number(b));
+        if (b < (int)cur_.labels.size() && !cur_.labels[b].empty()) {
+            f.setPointSizeF(std::max(7.0, r.height() * 0.26));
+            f.setBold(true);
+            p.setFont(f);
+            p.drawText(r.adjusted(0, r.height() * 0.15, 0, 0), Qt::AlignCenter, QString::fromStdString(cur_.labels[b]));
+        }
+    }
+    // pointer / index arrows (curved so that neighbouring blocks stay readable)
+    QColor arrowC = ink;
+    for (const auto& [a, b] : cur_.arrows) {
+        if (a < 0 || b < 0 || a >= n || b >= n) continue;
+        QPointF pa = cell(a, n).center(), pb = cell(b, n).center();
+        QLineF l(pa, pb);
+        QPointF mid = (pa + pb) / 2 + QPointF(-l.dy(), l.dx()) * 0.18;
+        QPainterPath path(pa);
+        path.quadTo(mid, pb);
+        p.setPen(QPen(arrowC, 2));
+        p.setBrush(Qt::NoBrush);
+        p.drawPath(path);
+        double ang = std::atan2(pb.y() - mid.y(), pb.x() - mid.x());
+        QPointF tip = pb - QPointF(std::cos(ang), std::sin(ang)) * cell(b, n).width() * 0.32;
+        QPolygonF head;
+        head << tip << tip - QPointF(std::cos(ang - 0.45), std::sin(ang - 0.45)) * 10 << tip - QPointF(std::cos(ang + 0.45), std::sin(ang + 0.45)) * 10;
+        p.setBrush(arrowC);
+        p.drawPolygon(head);
+    }
+    // the block this step is about
+    if (cur_.focus >= 0 && cur_.focus < n) {
+        QRectF r = cell(cur_.focus, n).adjusted(-3, -3, 3, 3);
+        p.setPen(QPen(palette().highlight().color(), 3));
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(r, 6, 6);
+    }
+    // legend (wraps)
+    f.setPointSizeF(font().pointSizeF() * 0.9);
+    f.setBold(false);
+    p.setFont(f);
+    QFontMetrics fm(f);
+    double y = cell(n - 1, n).bottom() + 10, x = 8;
+    for (Cell c : legend_) {
+        QString t = cellName(c);
+        double w = 18 + fm.horizontalAdvance(t) + 14;
+        if (x + w > width() - 4) { x = 8; y += fm.height() + 4; }
+        p.setPen(QPen(ink, 0.5));
+        p.setBrush(cellColor(c));
+        p.drawRoundedRect(QRectF(x, y + 2, 13, 13), 3, 3);
+        p.setPen(ink);
+        p.drawText(QPointF(x + 18, y + fm.ascent()), t);
         x += w;
     }
 }

@@ -310,6 +310,19 @@ adopted by init (PID 1). `sleep()` uses a simulated clock. The GUI shows the ani
 process (PID, PPID, state, operation, exit status), an event log, the terminal and the read-only code; Previous
 replays an exact earlier state. Details: `docs/SYSCALL_LAB.md`.
 
+### 5.11 Storage & Files (simplified pages: `gui/StorageTab.*`, `core/fsanim.*`)
+
+The Storage & Files tab has four simple pages over the existing virtual filesystem `core/vfs.*`. *File Management*
+is a graphical file manager (New File, New Folder, Open, Rename, Copy, Move, Delete) whose operations are the
+engine's calls performed as the chosen user; changes are highlighted. *File Permissions* shows a 3 x 3 rwx matrix
+with the symbolic and octal mode and the result of `VirtualFs::checkAccess()` for the owner, a group member and
+another user (exactly one class applies; search permission on every folder of the path). *File Allocation* animates
+contiguous (first fit), linked (next pointers) and indexed (index block) allocation on a 32-block demonstration
+disk; the trace replays the engine's free-space search and is checked against the blocks the engine really
+allocates. *File Recovery* animates three scenarios (fully, partially, not recoverable) built by the engine on a
+separate disk; the steps come from the deleted-inode record and block generations, and the percentage from the
+byte-exact `analyse()`. Details: `docs/STORAGE.md`.
+
 ## 6. Testing
 
 `ctest` runs seven programs. All checks pass with zero compiler warnings (`-Wall -Wextra`):
@@ -470,6 +483,18 @@ the others finish. Without auto-recover the run stops in the deadlock. The logs 
 - GUI self-test: exactly six buttons and six registered samples, every mode prepared at step 0, one check per mode,
   Previous, Run / Pause, hiding pauses and keeps the state.
 
+### 6.7e Storage & Files tests (`test_fsanim`, 156 checks; self-test Storage section)
+- demonstration disk: free runs 2, 3, 4, 2 (11 free, largest run 4) for all three algorithms;
+- contiguous: 3 blocks -> 13-15 (the 2-block run is rejected), 4 -> 18-21, 5 -> fails ("largest run is 4");
+- linked: 5 blocks -> 7, 8, 13, 14, 15 with pointers 7->8->13->14->15; 11 blocks fit, 12 fail;
+- indexed: 4 blocks -> index block 7, data 8, 13, 14, 15 and four index arrows; every size 1-16 for every
+  algorithm agrees with the engine;
+- recovery: 150 / 150 bytes (100 %), 86 / 150 (57 %, byte-exact with a partly used last block), 0 / 150 (0 %);
+  restore into /recovered with unique names;
+- GUI self-test: the seven file operations with highlights, permission results (owner, group member, other user,
+  folder traversal), the three algorithms, Compare Algorithms, repeated Run, the three recovery scenarios, and the
+  shared disk unchanged by the animations.
+
 ### 6.8 Sanitizers and GUI smoke test
 - `-DSANITIZE=thread`: all test programs pass (including the real synchronization demos), no ThreadSanitizer report.
 - `-DSANITIZE=address` (address + undefined): all tests pass and the whole GUI `--selftest` exits 0 with no report.
@@ -613,6 +638,13 @@ producer-consumer and monitor 20 of 20 items with equal checksums.
 - Multiple children (3): children 4101-4103 with PPID 4100, then `Parent collected child 4101 / 4102 / 4103`.
 - Termination: `Parent: child exit status 5`. Zombie: the child is a zombie from t = 0.00x s until t = 5.0 s.
 - Orphan: `my parent is 4100`, the parent exits, then `adopted, parent is now 1` and `still running`.
+
+### 7.9 Storage & Files results
+- File Allocation (demonstration disk, 11 free blocks in runs of 2, 3, 4, 2): Contiguous 3 blocks -> 13-15;
+  Contiguous 5 blocks -> fails (largest run 4); Linked 5 blocks -> 7, 8, 13, 14, 15; Indexed 4 blocks -> index 7,
+  data 8, 13, 14, 15. Compare Algorithms for 5 blocks: contiguous fails, linked and indexed fit.
+- File Recovery (`/home/alice/notes.txt`, 150 bytes in 3 blocks): Fully Recoverable 100 %, Partially Recoverable
+  86 of 150 bytes = 57 %, Unrecoverable 0 %.
 
 ## 8. Limitations
 

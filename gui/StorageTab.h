@@ -1,30 +1,29 @@
-// StorageTab.h - Phase 3 "Storage & Files" parent tab: File Explorer, Access Control, Block
-// Allocation and Recovery Lab. All four pages show ONE authoritative VirtualFs (core/vfs.h) owned
-// by StorageArea; every operation goes through the model and every page refreshes from it
-// (changed() signal), so the views can never disagree. Simulation only - the host filesystem is
-// never written, except by the optional Live Linux syscall demo in its own temporary directory.
+// StorageTab.h - "Storage & Files" parent tab with four simple, visual pages:
+//   File Management   a graphical file manager on the SHARED virtual disk (New File, New Folder,
+//                     Open, Rename, Copy, Move, Delete) with highlighted changes
+//   File Permissions  a 3x3 rwx matrix, symbolic and octal mode, access results for the owner, a
+//                     group member and another user (shared disk; the engine's real rules, including
+//                     search permission on every folder of the path)
+//   File Allocation   contiguous / linked / indexed allocation animated block by block on a separate
+//                     demonstration disk (core/fsanim.h: every step is derived from the engine)
+//   File Recovery     three recovery scenarios animated on a separate simulation disk
+// StorageArea owns the one shared VirtualFs (core/vfs.h); File Management and File Permissions
+// operate on it and refresh from its changed() signal. Nothing here touches the host filesystem
+// (except an explicitly chosen disk image file).
 #pragma once
+#include <QColor>
+#include <QMap>
 #include <QTabWidget>
 #include <QWidget>
+#include <functional>
+#include <memory>
 #include <vector>
+#include "fsanim.h"
 #include "vfs.h"
 
-class QComboBox; class QSpinBox; class QLineEdit; class QTreeWidget; class QTableWidget; class QPlainTextEdit;
-class QLabel; class QListWidget; class QCheckBox; class QGroupBox; class ModuleHeader; class DiskGridView; class NativeRunner;
-class StorageArea;
-
-// One "virtual disk" control box (geometry, strategy, new / sample / save / load image).
-class DiskControls : public QWidget {
-    Q_OBJECT
-public:
-    explicit DiskControls(StorageArea* area, QWidget* parent = nullptr);
-    void sync();
-private:
-    StorageArea* area_;
-    QSpinBox *blocks_, *size_;
-    QComboBox* strategy_;
-    QLabel* summary_;
-};
+class QComboBox; class QSpinBox; class QTreeWidget; class QListWidget; class QPlainTextEdit; class QLabel; class QCheckBox;
+class QPushButton; class QButtonGroup; class QTableWidget; class QTimer;
+class ModuleHeader; class BlockAnimView; class PlaybackBar; class StorageArea;
 
 class ExplorerPage : public QWidget {
     Q_OBJECT
@@ -33,35 +32,42 @@ public:
     void refresh();
     void setCwd(const QString& dir);
     QString cwd() const { return cwd_; }
-    void select(const QString& path);
-    // Fills the path / destination fields (used by samples; nothing is executed).
-    void prefill(const QString& path, const QString& dest = QString());
-    // op: mkdir create write append read delete rmdir rename copy link symlink (b = destination / target / text)
-    FsResult apply(const QString& op, const QString& a, const QString& b = QString());
-    // op: open-r open-rw open-append read write seek dup close
-    FsResult fdOp(const QString& op, int pid, const QString& arg = QString(), int fd = -1);
-    int selectedProcess() const;
-    bool startNativeDemo();
-    bool nativeRunning() const;
-    int nativeExitCode() const;
-    int nativeEventCount() const;
+    void select(const QString& path);              // a file or folder in the current folder
+    QString selected() const { return selected_; }
+    void setUser(int uid);                         // the simulated user who performs the operations
+    // The seven operations (the buttons ask for names / destinations with small dialogs and then
+    // call these). Names are relative to the current folder; destinations are folders.
+    FsResult newFile(const QString& name, const QString& content = QString());
+    FsResult newFolder(const QString& name);
+    FsResult open(const QString& path);            // folder: enter it; file: read it into the preview
+    FsResult rename(const QString& path, const QString& newName);
+    FsResult copyTo(const QString& path, const QString& folder);
+    FsResult moveTo(const QString& path, const QString& folder);
+    FsResult remove(const QString& path);
+    FsResult save(const QString& path, const QString& text);   // the preview editor's Save
+    QString preview() const;
+    QString lastChange() const { return lastChange_; }          // "created:name", "deleted:name", ...
+    int itemCount() const;                                      // items shown in the file list
 private:
     void refreshTree();
     void refreshList();
-    void refreshInspector();
-    void refreshDescriptors();
+    void refreshDetails();
+    void flash(const QString& name, const QColor& c, const QString& change);
+    void after(const FsResult& r, const QString& what);
+    QString full(const QString& nameOrPath) const;
     StorageArea* area_;
     ModuleHeader* header_;
-    QComboBox *user_, *proc_;
-    QLineEdit *path_, *dest_, *fdArg_;
-    QSpinBox* fd_;
+    QComboBox* user_;
     QTreeWidget* tree_;
-    QTableWidget *list_, *fdTable_, *oft_, *nativeTable_;
-    QLabel *crumb_, *meta_;
+    QListWidget* list_;
+    QLabel *crumb_, *status_;
+    QTableWidget* props_;
     QPlainTextEdit* editor_;
-    QListWidget* trace_;
-    NativeRunner* native_;
-    QString cwd_ = "/", selected_;
+    QPushButton* saveBtn_;
+    QTimer* fade_;
+    QMap<QString, std::pair<QColor, int>> flash_;  // name -> colour, remaining fade ticks
+    QMap<QString, std::pair<QColor, int>> ghosts_; // deleted (red) / moved-away (orange) names, shown briefly struck out
+    QString cwd_ = "/", selected_, lastChange_;
     bool updating_ = false;
 };
 
@@ -70,55 +76,56 @@ class AccessPage : public QWidget {
 public:
     explicit AccessPage(StorageArea* area);
     void refresh();
-    void setPath(const QString& p);
-    QString path() const;
-    bool applyMode(const QString& text);        // octal, rwx string or u+x,g-w clauses (chmod as current user)
-    bool applyPreset(int i);
-    bool setOwner(int uid);
-    bool setGroup(int gid);
-    // matrix cell: is op allowed for the user (row order = VirtualFs::users())
-    bool matrixAllowed(int userRow, int opColumn) const;
-    static QStringList ops();
-    static QStringList presetNames();               // permission presets (index = applyPreset)
+    bool setPath(const QString& p);                // false if the file does not exist
+    QString path() const { return path_; }
+    bool setMode(int mode);                        // 9 rwx bits (changed as the file's owner)
+    int mode() const;
+    QString symbolic() const;
+    QString octal() const;
+    void setUserClass(int c);                      // 0 owner, 1 group member, 2 other user
+    int userClass() const;
+    QString userName() const;                      // the representative user of the class
+    bool allowed(char op) const;                   // 'r', 'w', 'x' for the selected class
+    QString explanation() const;
 private:
-    void refreshMatrix();
+    void evaluate();
     StorageArea* area_;
     ModuleHeader* header_;
-    QComboBox *user_, *path_, *owner_, *group_, *preset_;
+    QComboBox *file_, *cls_;
     QCheckBox* bits_[9];
-    QLineEdit* modeText_;
-    QTableWidget* matrix_;
-    QLabel *rwx_, *octal_, *explain_;
-    QListWidget* trace_;
+    QLabel *rowLabel_[3], *sym_, *oct_, *who_, *result_[3], *explain_;
+    QTimer* pulse_;
+    QString path_;
+    bool ok_[3] = {false, false, false};
+    int uid_ = -1, pulseTicks_ = 0;
     bool updating_ = false;
-    std::vector<std::vector<bool>> allowed_;
 };
 
 class BlockPage : public QWidget {
     Q_OBJECT
 public:
     explicit BlockPage(StorageArea* area);
-    void refresh();
-    FsResult allocate(const QString& name, int bytes);   // create or extend /name on the shared disk
-    FsResult release(const QString& name);
-    bool compare(int preset);                           // -1 = use the workload field
-    const std::vector<AllocCompareRow>& comparison() const { return rows_; }
-    void selectFile(int inode);
-    int selectedFile() const;
+    void setAlgorithm(AllocStrategy s);
+    AllocStrategy algorithm() const;
+    void setBlocks(int n);                          // data blocks of the new file (1-16)
+    int blocks() const;
+    bool rebuild();                                 // prepares the animation at step 0
+    const AllocAnimation& animation() const { return anim_; }
+    std::vector<AllocAnimation> compare();          // the same file under the three algorithms
+    QString comparisonText() const;
+    PlaybackBar* playback() const { return bar_; }
+    QString stepText() const;
 private:
-    void refreshInspector();
+    void show(int pos, bool forward);
     StorageArea* area_;
     ModuleHeader* header_;
-    DiskGridView* grid_;
-    QLineEdit *name_, *workload_;
-    QSpinBox *bytes_, *logical_, *cmpBlocks_, *cmpSize_;
-    QComboBox *file_, *preset_;
-    QTableWidget *map_, *cmp_;
-    QListWidget* traverse_;
-    QLabel *stats_, *presetText_;
-    DiskGridView* cmpGrid_[3];
-    QPlainTextEdit* cmpLog_;
-    std::vector<AllocCompareRow> rows_;
+    QComboBox* algo_;
+    QSpinBox* size_;
+    BlockAnimView* view_;
+    PlaybackBar* bar_;
+    QLabel *step_, *stats_[4], *compare_;
+    AllocAnimation anim_;
+    int shown_ = -1;
     bool updating_ = false;
 };
 
@@ -126,31 +133,30 @@ class RecoveryPage : public QWidget {
     Q_OBJECT
 public:
     explicit RecoveryPage(StorageArea* area);
-    void refresh();
-    bool loadPreset(int i);
-    bool deleteFile(const QString& path);
-    bool overwrite(int bytes);                  // new filler file reusing freed blocks
-    bool carve();
-    bool loseMetadata();
-    void selectCandidate(int row);              // row in the candidate table
-    int candidateCount() const;
-    const RecoveryReport& current() const { return report_; }
-    FsResult restore(const QString& newPath);
+    bool setScenario(RecoveryScenario s);           // prepares the animation at step 0
+    RecoveryScenario scenario() const { return anim_ ? anim_->scenario : RecoveryScenario::FullyRecoverable; }
+    // The three scenario buttons load through this hook (the central sample registry).
+    void setScenarioLoader(std::function<bool(RecoveryScenario)> f) { loader_ = std::move(f); }
+    int scenarioButtonCount() const;
+    const RecoveryAnimation* animation() const { return anim_.get(); }
+    PlaybackBar* playback() const { return bar_; }
+    FsResult restore();                             // into /recovered on the simulation disk
+    QString resultText() const;
+    QString stepText() const;
 private:
-    void showReport();
+    void show(int pos, bool forward);
     StorageArea* area_;
     ModuleHeader* header_;
-    DiskGridView* grid_;
-    QComboBox* preset_;
-    QLineEdit *delPath_, *restorePath_;
-    QSpinBox* fill_;
-    QTableWidget *cands_, *evidence_;
-    QPlainTextEdit *preview_, *log_;
-    QLabel *cls_, *explain_;
-    std::vector<CarveCandidate> carved_;
-    RecoveryReport report_;
-    int selRow_ = -1;
-    bool updating_ = false;
+    QButtonGroup* scen_;
+    BlockAnimView* view_;
+    PlaybackBar* bar_;
+    QLabel *explain_, *step_, *res_[5];
+    QPlainTextEdit* preview_;
+    QPushButton* restoreBtn_;
+    std::unique_ptr<RecoveryAnimation> anim_;
+    std::function<bool(RecoveryScenario)> loader_;
+    int shown_ = -1;
+    bool loading_ = false;
 };
 
 class StorageArea : public QTabWidget {

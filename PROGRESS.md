@@ -429,6 +429,24 @@ Status: done. Baseline before the change (commit f1adcfb): 0 warnings, ctest 21/
 - Tests: 0 warnings; ctest 26/26 (`test_syslab: 767 checks, 0 failures`, also under ASan/UBSan); `--selftest` exit 0
   (661 PASS, 17 "syscall lab" checks); `--layout-report 1366x768,1024x768`: 0 problems.
 
+## Storage & Files simplified (four visual pages)
+- Changed: sub-tabs renamed File Management / File Permissions / File Allocation / File Recovery (module ids unchanged:
+  storage.explorer / access / blocks / recovery). File Management = graphical file manager (7 operations, folder tree,
+  icons, properties, content editor, highlighted create / copy / move / rename / delete; More = reset, save / load
+  image). File Permissions = 3 x 3 rwx matrix, symbolic + octal, Allowed / Denied for owner / group member / other
+  user via `checkAccess` (folder search permission included). File Allocation = contiguous / linked / indexed animated
+  on a 32-block demonstration disk + Compare Algorithms. File Recovery = three scenarios with byte-exact percentage and
+  restore into /recovered on the simulation disk. New pure module `core/fsanim.*` derives every step from the engine
+  (the allocation trace is checked against the engine's real allocation). `core/vfs.*` unchanged. Removed from the
+  GUI: disk geometry / strategy box, path fields, inode / descriptor / open-file tables, traces, chown / chgrp, carving,
+  metadata loss, evidence tables, the Live Linux file-syscall demo (still `ossim_helper fsdemo`, tested by test_native).
+  Samples: 2 / 3 / 4 / 3 (recovery buttons are the selector, no extra Load Sample button); 171 samples in total.
+  The "Linux Practical Lab" workspace preset keeps its ids; only its description changed.
+- Run: `./build/gui/ossim` -> Storage & Files; tests `./build/tests/test_fsanim`.
+- Tests (clean build `rm -rf build`): 0 warnings; ctest 27/27 (new `test_fsanim: 156 checks, 0 failures`; `test_vfs`
+  unchanged and passing); `--selftest` exit 0 (668 PASS, Storage section rewritten: 38 checks); `--layout-report
+  1366x768,1024x768,910x480`: 0 problems (File Management minimum width 674 px, two-row toolbar).
+
 ## Definition of done
 - [x] Clean build with zero warnings, all tests green.
 - [x] Every number of the project spec Section 6 is asserted in a test and passes.
@@ -444,6 +462,7 @@ Status: done. Baseline before the change (commit f1adcfb): 0 warnings, ctest 21/
 - [x] LJF / LRTF in every algorithm list, Compare all (8), engine replay, integrated run; `test_ljf_lrtf` passes.
 - [x] Load Sample in every module page (24), File menu integration, embedded samples; self-test and `gui_samples_anywhere` pass.
 - [x] System Call Laboratory: exactly six animated simulations; `test_syslab`, self-test "syscall lab", layout report pass.
+- [x] Storage & Files simplified: four visual pages; `test_fsanim`, `test_vfs`, self-test Storage section, layout report pass.
 
 ## Still to do by the student
 - Take the screenshots listed in `docs/screenshots/README.md`.

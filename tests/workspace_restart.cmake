@@ -35,7 +35,7 @@ expect("${out}" "[ ] Processes (3/4 shown)")
 expect("${out}" "[x] Process Lifecycle (parent hidden)")
 expect("${out}" "[ ] System Monitor")
 expect("${out}" "[x] Storage & Files (1/4 shown)")
-expect("${out}" "[x] Recovery Lab")
+expect("${out}" "[x] File Recovery")
 expect("${out}" "[x] Deadlock")
 # other settings in the same file are preserved
 file(READ "${conf}" c)

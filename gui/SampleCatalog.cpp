@@ -426,79 +426,58 @@ void MainWindow::registerSamples() {
                 .cat(kSpecial).mode("any algorithm").file("disk_edge_cases.txt").load([this] { return disk_->loadFile(sp("disk_edge_cases.txt")); }));
     }
 
-    // ---------------------------------------------------------------- Storage & Files (one shared virtual disk)
+    // ---------------------------------------------------------------- Storage & Files
+    // Small, generic collections. File Management / File Permissions use the shared virtual disk;
+    // File Allocation and File Recovery run on separate demonstration disks.
     {
-        auto sampleDisk = [this](AllocStrategy s) {
-            const VirtualFs& fs = storage_->fs();
-            return storage_->newDisk(fs.blockCount(), fs.blockSize(), s, true);
-        };
-        auto ex = [this, sampleDisk](const QString& cwd, const QString& sel, const QString& path, const QString& dest) {
+        const QString e = "storage.explorer";
+        reg(B(e, "sample-files", "Sample folders and files", "Replaces the virtual disk with home folders for alice, bob and carol, "
+              "a shared folder, a public folder and a few text files.").cat(kBasic).mode("Virtual file manager").shared()
+                .load([this] { return storage_->newDisk(64, 64, AllocStrategy::Indexed, true); }));
+        reg(B(e, "empty-disk", "Empty disk", "Replaces the virtual disk with an empty one (only the root folder).").cat(kBasic)
+                .mode("Virtual file manager").shared().load([this] {
+                    if (!storage_->newDisk(64, 64, AllocStrategy::Indexed, false)) return false;
+                    storage_->fs().setCurrentUser(0);
+                    storage_->notifyChanged();
+                    return true;
+                }));
+        const QString ac = "storage.access";
+        // Selects a file of the sample disk (the disk itself is never replaced here).
+        auto acc = [this](const QString& path, int cls) {
             return [=] {
-                if (!sampleDisk(storage_->fs().strategy())) return false;
-                storage_->explorer()->setCwd(cwd);
-                if (!sel.isEmpty()) storage_->explorer()->select(sel);
-                storage_->explorer()->prefill(path, dest);
+                if (!storage_->access()->setPath(path)) {
+                    // the example file was deleted: offer to bring back the sample files (never silently)
+                    bool yes = ui::selfTestMode() ||
+                               QMessageBox::question(this, "Load Sample", QString("%1 is no longer on the virtual disk.\nReset the virtual disk to the "
+                                                                                 "sample files? Your other virtual files are lost.").arg(path)) == QMessageBox::Yes;
+                    if (!yes || !storage_->newDisk(64, 64, AllocStrategy::Indexed, true) || !storage_->access()->setPath(path)) return false;
+                }
+                storage_->access()->setUserClass(cls);
                 return true;
             };
         };
-        const QString e = "storage.explorer";
-        reg(B(e, "hierarchy", "Sample directory hierarchy", "/home (alice, bob, carol), /shared, /pub, /tmp with files, links and "
-              "permissions.").cat(kBasic).mode("Virtual filesystem").shared().load(ex("/", "", "", "")));
-        reg(B(e, "create-delete", "File creation and deletion", "The path field holds /tmp/new.txt: press Create, Write, then Delete "
-              "and watch the inode and block list.").cat(kBasic).mode("Virtual filesystem").shared()
-                .load(ex("/tmp", "", "/tmp/new.txt", "Hello from OS-Sim")));
-        reg(B(e, "hard-links", "Hard links", "/home/carol/readme-link is a second NAME for the inode of /pub/readme.txt (link count 2); "
-              "deleting one name keeps the data.").cat(kAlgo).mode("Hard link").shared()
-                .load(ex("/home/carol", "/home/carol/readme-link", "/pub/readme.txt", "/tmp/readme-hard")));
-        reg(B(e, "symlinks", "Symbolic links", "/home/carol/pub points to /pub, /home/carol/old is dangling and /tmp/loopA <-> loopB is "
-              "a loop (resolution stops with ELOOP).").cat(kAlgo).mode("Symbolic link").shared()
-                .load(ex("/home/carol", "/home/carol/old", "/pub", "/tmp/pub-link")));
-        reg(B(e, "descriptors", "File descriptors", "/home/alice/notes.txt is selected: open it in a process, read, seek, dup and close "
-              "to see the per-process descriptor table and the open-file table.").cat(kAdv).mode("File descriptors").shared()
-                .load(ex("/home/alice", "/home/alice/notes.txt", "/home/alice/notes.txt", "")));
-        const QString ac = "storage.access";
-        auto acc = [this, sampleDisk](int user, const QString& path, int preset) {
-            return [=] {
-                if (!sampleDisk(storage_->fs().strategy())) return false;
-                storage_->fs().setCurrentUser(user);
-                storage_->notifyChanged();
-                storage_->access()->setPath(path);
-                return preset < 0 ? true : storage_->access()->applyPreset(preset);
-            };
-        };
-        reg(B(ac, "ugo", "Owner, group and others", "/shared/plan.txt (660, group staff): the matrix shows which users may read / "
-              "write it - owner and group members yes, others no.").cat(kBasic).mode("rwx permission bits").shared()
-                .load(acc(1000, "/shared/plan.txt", -1)));
-        reg(B(ac, "rwx", "Read, write and execute bits", "/home/alice/todo.txt is 640: owner rw-, group r--, others ---. Tick bits and "
-              "press chmod to change them.").cat(kBasic).mode("rwx permission bits").shared().load(acc(1000, "/home/alice/todo.txt", -1)));
-        reg(B(ac, "denied", "Permission denied", "Current user bob looks at alice's private notes (600): every operation is denied "
-              "(EACCES) - only the owner (and root) may access it.").cat(kSpecial).mode("Access check").shared()
-                .load(acc(1001, "/home/alice/notes.txt", -1)));
-        QStringList pn = AccessPage::presetNames();
-        for (int i = 0; i < pn.size(); ++i) {
-            bool dir = pn[i].contains("directory");
-            reg(B(ac, QString("mode-%1").arg(i), pn[i], QString("chmod by alice on %1 to the preset mode; the matrix shows the effect.")
-                  .arg(dir ? "/home/alice" : "/home/alice/todo.txt")).cat("Permission presets").mode("chmod").shared()
-                    .load(acc(1000, dir ? "/home/alice" : "/home/alice/todo.txt", i)));
-        }
+        reg(B(ac, "private", "Private file (600)", "alice's notes: only the owner may read and write; group members and others are denied.")
+                .cat(kBasic).mode("rwx permission bits").load(acc("/home/alice/notes.txt", 2)));
+        reg(B(ac, "group", "Group file (660)", "/shared/plan.txt: the owner and members of group staff may read and write it.")
+                .cat(kBasic).mode("rwx permission bits").load(acc("/shared/plan.txt", 1)));
+        reg(B(ac, "folder", "File inside a private folder", "/home/alice/todo.txt is readable by the group, but /home/alice (700) cannot be "
+              "entered by anybody else - folder permissions matter too.").cat(kBasic).mode("Folder permissions").load(acc("/home/alice/todo.txt", 1)));
         const QString bl = "storage.blocks";
-        const AllocStrategy strategies[] = {AllocStrategy::Contiguous, AllocStrategy::Linked, AllocStrategy::Indexed};
-        for (AllocStrategy s : strategies)
-            reg(B(bl, QString("disk-%1").arg(QString(allocStrategyName(s)).toLower()), QString("%1 allocation (sample disk)").arg(allocStrategyName(s)),
-                  QString("A new virtual disk using %1 allocation with the sample files: click a block to see its file.").arg(allocStrategyName(s)))
-                    .cat(kBasic).mode(allocStrategyName(s)).shared().load([sampleDisk, s] { return sampleDisk(s); }));
-        std::vector<AllocPreset> ap = allocPresets();
-        for (int i = 0; i < (int)ap.size(); ++i)
-            reg(B(bl, QString("compare-%1").arg(i), q(ap[i].name), q(ap[i].description) + " (comparison on separate disks; the shared disk "
-                  "is unchanged)").cat(i == 0 ? "Fragmentation and limits" : i == 3 ? "Fragmentation and limits" : kAdv)
-                    .mode("Contiguous / Linked / Indexed").params(QString("%1 blocks x %2 B").arg(ap[i].blockCount).arg(ap[i].blockSize))
-                    .load([this, i] { return storage_->blocks()->compare(i); }));
+        auto alloc = [this](AllocStrategy st, int n) { return [=] { storage_->blocks()->setAlgorithm(st); storage_->blocks()->setBlocks(n); return storage_->blocks()->rebuild(); }; };
+        reg(B(bl, "contiguous-fit", "Contiguous: first fit", "A 3-block file: the 2-block hole is too small, the next free run of 3 fits.")
+                .cat(kBasic).mode("Contiguous").params("3 blocks").load(alloc(AllocStrategy::Contiguous, 3)));
+        reg(B(bl, "contiguous-fail", "Contiguous: not enough consecutive space", "A 5-block file: 11 blocks are free, but no run of 5 "
+              "consecutive blocks exists (external fragmentation).").cat(kBasic).mode("Contiguous").params("5 blocks").load(alloc(AllocStrategy::Contiguous, 5)));
+        reg(B(bl, "linked", "Linked allocation", "A 5-block file in scattered free blocks, chained by next pointers.")
+                .cat(kBasic).mode("Linked").params("5 blocks").load(alloc(AllocStrategy::Linked, 5)));
+        reg(B(bl, "indexed", "Indexed allocation", "A 4-block file: first the index block, then the data blocks it points to.")
+                .cat(kBasic).mode("Indexed").params("4 blocks").load(alloc(AllocStrategy::Indexed, 4)));
         const QString rc = "storage.recovery";
-        std::vector<RecoveryPreset> rp = recoveryPresets();
-        for (int i = 0; i < (int)rp.size(); ++i)
-            reg(B(rc, QString("preset-%1").arg(i), q(rp[i].name), q(rp[i].description)).cat(i == 3 ? kAdv : i == 4 ? kSpecial : kBasic)
-                    .mode(i == 3 ? "Signature carving" : "Metadata recovery").shared()
-                    .load([this, i] { return storage_->recovery()->loadPreset(i); }));
+        for (RecoveryScenario sc : {RecoveryScenario::FullyRecoverable, RecoveryScenario::PartiallyRecoverable, RecoveryScenario::Unrecoverable}) {
+            QString id = sc == RecoveryScenario::FullyRecoverable ? "full" : sc == RecoveryScenario::PartiallyRecoverable ? "partial" : "unrecoverable";
+            reg(B(rc, id, recoveryScenarioName(sc), "A deleted file on a separate simulation disk; the recovery scan shows which blocks still hold its data.")
+                    .cat("Scenarios").mode("File recovery").load([this, sc] { return storage_->recovery()->setScenario(sc); }));
+        }
     }
 
     // ---------------------------------------------------------------- guard and feedback
@@ -524,7 +503,7 @@ QStringList MainWindow::sampleModules() const {
 // One Load Sample button at the top of every module's configuration panel.
 // Modules whose page already IS a short list of the registered samples (System Call Laboratory:
 // six simulation buttons). They get no extra Load Sample button (no duplicate selector).
-bool MainWindow::ownSelector(const QString& module) { return module == "processes.syscalls"; }
+bool MainWindow::ownSelector(const QString& module) { return module == "processes.syscalls" || module == "storage.recovery"; }
 
 void MainWindow::installSampleButtons() {
     for (const QString& id : sampleModules()) {
@@ -732,7 +711,7 @@ void MainWindow::sampleScreenshots() {
         dlg.show();
         sShot(&dlg, "samples_dialog_disk");
     }
-    for (const char* id : {"disk/textbook-look", "memory.heap/preset-6", "storage.explorer/hard-links", "synchronization/algo8-0", "processes.lifecycle/preset-0"}) {
+    for (const char* id : {"disk/textbook-look", "memory.heap/preset-6", "storage.explorer/sample-files", "synchronization/algo8-0", "processes.lifecycle/preset-0"}) {
         samples_->load(id);
         showTab(modules_->page(samples_->find(id)->module));
         sShot(this, QString("samples_button_%1").arg(QString(samples_->find(id)->module).replace('.', '_')));
@@ -761,7 +740,8 @@ int MainWindow::runSampleSelfTest() {
         for (SampleButton* c : page ? page->findChildren<SampleButton*>() : QList<SampleButton*>()) if (c->module() == id) b = c;
         bool has = !samples_->forModule(id).empty();
         if (ownSelector(id)) {
-            sCheck(has && !b && syscalls_->modeButtonCount() == (int)samples_->forModule(id).size(),
+            int own = id == "storage.recovery" ? storage_->recovery()->scenarioButtonCount() : syscalls_->modeButtonCount();
+            sCheck(has && !b && own == (int)samples_->forModule(id).size(),
                    QString("%1: its %2 simulation buttons are the selector (no duplicate Load Sample button)").arg(id).arg(samples_->forModule(id).size()));
             ++buttons;                    // the module's own selector stands in for the button
             ++ownSelectors;

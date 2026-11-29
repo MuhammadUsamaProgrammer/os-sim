@@ -18,7 +18,7 @@ the first sub-tab and is unchanged.
 | Deadlock | unchanged (RAG, Banker's safety / request, detection, recovery already present) |
 | Synchronization | unchanged page, algorithm list extended with **Readers-writers** and **Dining philosophers** |
 | Threads, IPC, I/O, Disk | unchanged |
-| **Storage & Files** (new) | **File Explorer**, **Access Control**, **Block Allocation**, **Recovery Lab** |
+| **Storage & Files** (new) | **File Management**, **File Permissions**, **File Allocation**, **File Recovery** (originally File Explorer, Access Control, Block Allocation, Recovery Lab) |
 
 Every new view is built with the shared responsive layout (`assembleModule` -> `ConfigPanel` / `PanelSplitter`,
 `PageScroll`), so the Phase 2 width fix applies unchanged: the layout report and the splitter-drag self-tests cover
@@ -40,6 +40,11 @@ Badges: **Simulation** (deterministic model), **Live System** (System Monitor: r
 | Readers-writers, Dining philosophers | `core/sync.*` (extended `SyncSim`) | existing `SyncTab` / `SyncView` | real semaphore demo of the tab | `test_sync_classic` (473) |
 
 ## 3. Storage & Files (one shared virtual filesystem)
+
+> **Simplified user interface.** The four pages are now *File Management*, *File Permissions*, *File Allocation*
+> and *File Recovery* (same module ids). The current workflow is described in `docs/STORAGE.md`. The engine
+> described below is unchanged; links, descriptors, chown / chgrp, carving and the workload comparison remain in
+> `core/vfs.*` and `test_vfs` but are no longer separate controls in the GUI.
 
 `StorageArea` owns ONE `VirtualFs`; all four pages read it and refresh on `changed()`. Operations go through the
 model only, so the views cannot disagree (self-test: a file created in the Explorer is selectable in Block Allocation).
@@ -210,15 +215,13 @@ odd philosophers taking the right chopstick first break the circular wait. Viola
 
 ## 10. Viva demonstration path (about 12 minutes)
 
-1. Storage & Files > File Explorer: as alice open `/home/alice/notes.txt`, show inode / links / blocks; switch to bob
-   and try again (EACCES on the search permission of `/home/alice`). Descriptors tab: open, read 5, dup, read (shared
-   offset); unlink the file, the inode survives until close.
-2. Access Control: `/shared/plan.txt` matrix (alice/carol allowed, bob denied); apply "Public readable" to
-   `/home/alice/todo.txt` - bob is still denied (directory search permission).
-3. Block Allocation: compare preset 1 (contiguous fails with 27 free blocks), click a linked file to see the pointer
-   chain and the access traversal.
-4. Recovery Lab: presets intact -> restore; partially overwritten (evidence table: generation changed); metadata lost
-   -> carving -> unknown.
+1. Storage & Files > File Management: as alice create, rename, copy, move and delete a file in `/home/alice`; switch
+   to bob and try to open `/home/alice/notes.txt` (permission denied: bob may not enter `/home/alice`).
+2. File Permissions: `/shared/plan.txt` - owner and group member allowed, other user denied; tick Others-Read (664):
+   bob is still denied, because he may not enter `/shared`.
+3. File Allocation: Contiguous with 5 blocks fails although 11 blocks are free; Compare Algorithms; Linked and
+   Indexed animations with pointers and index entries.
+4. File Recovery: Fully (100 %), Partially (57 %), Unrecoverable (0 %); restore into /recovered.
 5. Memory > Heap Laboratory: fit-policy preset, switch First / Best / Worst; fragmentation preset; buddy preset.
 6. Processes > System Monitor: live CPU / memory, filter by "ossim", start the demo worker, suspend / resume it.
 7. Processes > Job Control: scenario 1, then type `compute 5 &`, `kill -STOP %1`, `fg %1`, `ctrl-z`; pipeline

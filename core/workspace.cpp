@@ -203,7 +203,7 @@ std::vector<WorkspacePreset> builtinPresets() {
         {"Synchronization & Deadlocks", "Synchronization, Deadlock, Threads and IPC.",
          {"synchronization", "deadlock", "threads", "ipc"}},
         {"Linux Practical Lab", "Pages with Live Linux demonstrations: Process Lifecycle, System Monitor, Job Control, "
-                                "Threads, IPC, Synchronization (real POSIX demo) and the File Explorer (real syscalls).",
+                                "Threads, IPC, Synchronization (real POSIX demo), plus Storage & Files > File Management.",
          {"processes", "threads", "ipc", "synchronization", "storage.explorer"}},
     };
 }

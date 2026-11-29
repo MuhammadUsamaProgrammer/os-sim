@@ -528,6 +528,19 @@ lists, policies, seeds, fork / exec failure or limit settings in the GUI. The si
 samples and the buttons load through the registry; the page has no extra Load Sample button (`ownSelector()`).
 Nothing runs natively. Tests: `test_syslab`, self-test "syscall lab"; module counts (29, Processes 4).
 
+## 18. Storage & Files simplified (implemented)
+
+Documentation: `docs/STORAGE.md`. Four sub-tabs with the SAME module ids: File Management (`storage.explorer`),
+File Permissions (`storage.access`), File Allocation (`storage.blocks`), File Recovery (`storage.recovery`).
+Files: `gui/StorageTab.*`, `gui/StorageViews.*` (BlockAnimView), `core/fsanim.*` (allocation / recovery animations
+derived from the engine), `tests/test_fsanim.cpp`. Rules: keep `core/vfs.*` as the engine (no rewrite); File
+Management and File Permissions operate on the one shared `VirtualFs`; File Allocation (demonstration disk) and File
+Recovery (simulation disk) use isolated copies and never change the shared disk; every animation step must come from
+the engine (the allocation trace is checked against the engine's real allocation); recovery percentages are computed
+from bytes (`analyse()`); no disk-geometry, strategy, descriptor, trace, chown / chgrp or carving controls in the GUI;
+samples stay small (2 / 3 / 4) and File Recovery's three scenario buttons are its only selector (`ownSelector()`);
+samples never replace the shared disk without confirmation. Tests: `test_fsanim`, `test_vfs`, self-test Storage section.
+
 ## 8. Definition of done
 
 - [ ] `rm -rf build && mkdir build && cd build && cmake .. && make -j2 && ctest --output-on-failure` passes with **zero warnings** (`-Wall -Wextra`) and all tests green.
@@ -549,6 +562,8 @@ Nothing runs natively. Tests: `test_syslab`, self-test "syscall lab"; module cou
 - [ ] Load Sample: every module page has the button; `--selftest` "samples" section and `gui_samples_anywhere` pass.
 - [ ] System Call Laboratory: exactly six animated simulations work, `test_syslab` and the self-test section
       "syscall lab" pass, `--layout-report` shows 0 problems, `docs/SYSCALL_LAB.md` is accurate.
+- [ ] Storage & Files: the four simplified pages work, `test_fsanim` and `test_vfs` pass, the self-test Storage
+      section passes, `--layout-report` shows 0 problems, `docs/STORAGE.md` is accurate.
 
 ---
 
