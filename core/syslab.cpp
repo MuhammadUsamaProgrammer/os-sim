@@ -1847,8 +1847,11 @@ bool SysLab::step(int pid, std::string* why) {
     si.timeMs = cur_.timeMs;
     si.evEnd = (int)events_.size();
     si.outEnd = (int)out_.size();
+    // summary: the most telling event of the step (a system call result before a lookup or a note)
+    auto rank = [](Ev k) { return k == Ev::Stmt ? 3 : k == Ev::Call ? 2 : (k == Ev::Warning || k == Ev::CopyOnWrite) ? 4 : 1; };
+    int best = 5;
     for (int i = si.evBegin; i < si.evEnd; ++i)
-        if (events_[i].kind != Ev::Stmt && events_[i].kind != Ev::Warning) { si.summary = events_[i].text; break; }
+        if (rank(events_[i].kind) < best) { best = rank(events_[i].kind); si.summary = events_[i].text; }
     if (si.summary.empty() && si.evEnd > si.evBegin) si.summary = events_[si.evBegin].text;
     if (si.summary.empty()) si.summary = decision == 0 ? "system step" : "PID " + std::to_string(actor) + " executes line " + std::to_string(si.line);
     record(decision);

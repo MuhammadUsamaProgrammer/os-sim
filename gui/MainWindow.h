@@ -73,6 +73,7 @@ private:
     SystemMonitorPage* sysmon_;
     JobControlPage* jobs_;
     SyscallLabPage* syscalls_;
+    static bool ownSelector(const QString& module);
     QTabWidget* schedArea_;         // Scheduling: CPU Scheduling, Multilevel Queues, Real-Time Scheduling
     RtSchedPage* rt_;
     MlqPage* mlq_;

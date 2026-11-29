@@ -478,72 +478,30 @@ a worker thread, and `apps/ossim_helper.cpp` performs real system calls on its o
     the inputs; a guard first stops / pauses a running simulation. The sample files are also compiled into the
     program as Qt resources, so they work from any directory.
 
-## Part F: System Call Laboratory (Lab Journal 06; guide: `docs/SYSCALL_LAB.md`)
+## Part F: System Call Laboratory (guide: `docs/SYSCALL_LAB.md`)
 
-**How the code is organised.** `core/syslab.cpp` is a small compiler and interpreter: the lexer and the
-recursive-descent `Compiler` turn the journal's C program into stack bytecode with source lines (`Program`);
-`SysLab` runs it with virtual processes (`Proc`) in a process table (`State`). One step is one instruction of one
-process (`doUser`) or one system action (`doSystem`: shell command, reaping by the shell / init, wake-up, idle clock
-jump). Everything is deterministic and replayable (`stateAt()` = checkpoint + replay), so Prev really restores the
-model. The GUI (`gui/SyscallLabTab.cpp`, `gui/SyscallViews.cpp`) only displays snapshots. Real system calls happen
-only in the Live Linux demo tab (`apps/ossim_helper.cpp`), never with the editor's code.
+**How the code is organised.** The page (`gui/SyscallLabTab.cpp`) offers six simulations. Each is a short C program
+from `simModeConfig()` (`core/syslab_samples.cpp`), run by the interpreter in `core/syslab.cpp` with virtual processes.
+The GUI only shows snapshots (`SysLab::stateAt(step)`), so Previous restores an exact earlier state.
 
-**How each concept is used in this code.**
-- *fork()*: `Builtin::Fork` copies the whole `Proc` (program counter, operand stack, variables, loop counters), gives
-  the child a new PID and pushes 0 on the child's stack and the child's PID on the parent's stack.
-- *getpid() / getppid()*: read `pid` / the **current** `ppid` from the simulated process table.
-- *wait()*: `Builtin::Wait` reaps a zombie child (`Exec::reap`) or blocks the caller (state Waiting, PC stays on
-  the call); `Exec::terminate` of a child makes the waiting parent Ready again.
-- *sleep()*: state Sleeping with `wakeAt`; when nobody can run, `Sys::Clock` jumps the clock (no real waiting).
-- *exit()*: `Exec::terminate` keeps `(code & 0xff) << 8` (zombie), re-parents the children, wakes the parent.
-- *orphan*: `terminate` sets each child's `ppid` to the reaper (1 or subreaper 1410); `origPpid` keeps the creator.
-- *zombie*: a terminated process whose parent has not waited; it never executes (`runnable()` is false).
-- *exec()*: `Builtin::Exec*` resolves a virtual path, compiles the virtual program (e.g. `/bin/ls -l`) and replaces
-  image, PC, variables and stack; PID and parent stay; on failure it returns -1 (ENOENT) and the old code continues.
+- *fork()*: `Builtin::Fork` copies the whole `Proc` (program counter, stack, variables); 0 is pushed in the child and
+  the child's PID in the parent.
+- *wait()*: `Builtin::Wait` reaps a zombie child (`Exec::reap`) or blocks the caller (Waiting).
+- *exit()*: `Exec::terminate` makes the process a zombie that keeps its status, adopts its children to init and
+  wakes a waiting parent.
+- *sleep()*: state Sleeping until the simulated clock reaches the wake-up time.
 
-82. **What does fork() return, and to whom?** -1 to the caller on failure (no child), 0 in the child, the child's
-    PID in the parent. In the simulator both values are pushed on the two copies of the operand stack, so
-    `pid = fork()` stores different values in the two processes.
-
-83. **Why does Task 1 print "After fork()" twice but "Before fork()" once?** The child is a copy that starts at the
-    instruction after `fork()`; the first `printf` ran before the copy existed.
-
-84. **Task 6 A and B both have 4 processes. What is different?** In A the children `return` at once, so only the
-    parent loops: 3 direct children. In B both processes run the second `fork()`: 2 children and 1 grandchild.
-
-85. **How many processes does `fork(); fork(); fork();` create?** 2^3 = 8 in total (7 children). And
-    `fork() && fork() || fork()`? 5, because `&&` / `||` evaluate the right side only when needed.
-
-86. **What is a zombie and how is it removed?** A child that has terminated but whose parent has not called
-    `wait()`. Only its process-table entry (PID, exit status) remains, state `Z` in `ps`. The parent's `wait()` (or,
-    after the parent dies, init) reaps it.
-
-87. **What is an orphan?** A child whose parent terminated first. Linux re-parents it to init (PID 1) or to the
-    nearest subreaper - that is why the journal screenshot shows 1410 (systemd --user), not 1.
-
-88. **Why can the orphan program print the reaper's PID even in its "Original PPID" line?** Race condition: if the
-    parent runs first and exits before the child's first `getppid()`, the child is already adopted. Sample
-    `task8-race` shows it; `task8-sync` (parent sleeps 1 s) removes the race.
-
-89. **status vs WEXITSTATUS(status)?** `wait(&status)` stores an encoded value: exit code in bits 8-15, signal in bits
-    0-6. `exit(5)` gives status 1280 (0x0500); `WIFEXITED` checks the low 7 bits are 0, `WEXITSTATUS` = (1280 >> 8) &
-    0xff = 5. Only 8 bits survive: `exit(256)` is seen as 0.
-
-90. **What does exec() change and what stays?** It replaces code, data, stack and the program counter (the program
-    image). PID, parent, and (in Linux) open files stay. No new process is created; the call returns only on failure,
-    so code after a successful exec never runs.
-
-91. **Why does the parent's message come last in Task 5?** `wait(NULL)` blocks the parent (Waiting) until the child
-    terminates; the parent cannot execute the next statement before that.
-
-92. **Why can the shell prompt appear before an orphan's output?** The shell waits only for its own child (the
-    original program). When that exits, the shell reaps it and prints the prompt; the adopted child writes later.
-
-93. **Is the order of parent and child output fixed?** No. After fork both are Ready and the scheduler decides. Try
-    Child first, Round robin, Seeded and Manual: the lines change order, their content never does.
-
-94. **Why does sleep(30) not take 30 seconds?** Simulated time: when no process can run, the clock jumps to the next
-    wake-up time. The GUI never blocks.
-
-95. **Is the user's C code really executed?** No. It is compiled into the simulator's own bytecode and interpreted
-    with virtual processes; only a documented subset is accepted. The Live Linux tab runs predefined helper programs.
+82. **What does fork() return?** -1 on failure, 0 in the child, the child's PID in the parent (Parent & Child shows
+    4101 and 0).
+83. **What does wait() do?** It blocks the parent until a child terminates, then removes the child's entry (reaps it)
+    and returns its PID (Process Synchronization).
+84. **How many processes does a loop with N forks create when each child exits at once?** N + 1: N direct children with
+    the same PPID (Multiple Child Processes).
+85. **Where is a child's exit status kept?** In its process-table entry (zombie) until the parent's `wait(&status)`
+    reads it; `WEXITSTATUS(status)` decodes 5 from the encoded 1280 (Process Termination).
+86. **What is a zombie?** A terminated child whose parent has not called `wait()` yet: it keeps its entry but can never
+    run; `wait()` reaps it (Zombie Process).
+87. **What is an orphan?** A child whose parent terminated first; init (PID 1) adopts it, `getppid()` returns 1, and it
+    continues running (Orphan Process).
+88. **Orphan vs zombie?** Zombie: the child is dead, the parent alive. Orphan: the parent is dead, the child alive.
+89. **Is any real process created?** No. All processes and PIDs are simulated by the interpreter.

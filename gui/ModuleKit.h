@@ -45,6 +45,7 @@ public:
     // Duration a view should use to animate one forward step.
     int animMs() const;
     QSize minimumSizeHint() const override;       // the two-row minimum, so it never forces width
+    void setStopVisible(bool on);                  // pages with a minimal control set hide Stop (default: shown)
 
 public slots:
     void run();

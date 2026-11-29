@@ -514,23 +514,19 @@ module's existing loaders (no duplicated workloads), only fill inputs (never run
 stale results; keep `File > Load sample`; no absolute sample paths. Tests: `--selftest` "samples" section, ctest
 `gui_samples_anywhere`, `--sample-report --load-all`.
 
-## 17. System Call Laboratory (implemented)
+## 17. System Call Laboratory (implemented, simplified)
 
-Specification: the student's System Call Laboratory brief (Lab Journal 06, CSL-320: fork, getpid, getppid, wait,
-sleep, exit / WIFEXITED / WEXITSTATUS, orphan, zombie, exec). Documentation: `docs/SYSCALL_LAB.md` (coverage
-matrix, supported C subset, interpreter architecture, semantics, screenshot discrepancies of the journal).
-Files: `core/syslab.*` (lexer, compiler to stack bytecode, multi-process interpreter, shell / init model, simulated
-clock, checkpoint + replay step-back, limits), `core/syslab_samples.cpp` (journal programs verbatim, labelled extra
-examples, virtual directory and virtual programs for exec), `gui/SyscallLabTab.*`, `gui/SyscallViews.*`; console
-`ossim_console syscall`. Navigation: Processes > System Call Laboratory, ModuleManager id `processes.syscalls`,
-samples registered in `registerSamples()` (scenario box loads through the registry).
-Rules: the model stays pure and deterministic (no threads, no Qt, no host calls); simulated PIDs are never presented
-as host PIDs; editor code is NEVER compiled or executed natively (Live Linux demos only run predefined
-`ossim_helper` programs); fork() clones the whole execution context; a Waiting / Sleeping / Zombie / Reaped process
-never executes instructions; exec keeps PID and parent and never creates a process; sleep uses simulated time with
-clock jumps (never block the GUI); every limit (processes, instructions, loop iterations, output, events) halts
-safely with a message; journal programs stay verbatim (modified variants are labelled). Tests: `test_syslab`, the
-self-test section "syscall lab"; module counts in the self-test (29) and `workspace_restart.cmake` (Processes 4).
+Documentation: `docs/SYSCALL_LAB.md`. Processes > System Call Laboratory (ModuleManager id `processes.syscalls`) is an
+animation-focused process simulator with EXACTLY six simulations: Parent & Child Process, Process Synchronization,
+Multiple Child Processes (1-8 children, default 3), Process Termination, Zombie Process, Orphan Process
+(`syslab::SimMode`, programs in `simModeConfig()`). Files: `core/syslab.*` (C-subset interpreter with virtual
+processes, kept as the tested backend), `core/syslab_samples.cpp`, `gui/SyscallLabTab.*`, `gui/SyscallViews.*`.
+GUI rules: left = six buttons + explanation (+ children count); centre = animated process tree (main view); right =
+process, PID, PPID, state, current operation, exit status; bottom = event log, terminal, read-only C code; playback =
+Run, Pause/Resume, Prev, Next, Reset, speed (Stop hidden via `PlaybackBar::setStopVisible`). No code editor, scenario
+lists, policies, seeds, fork / exec failure or limit settings in the GUI. The six modes are the module's only registered
+samples and the buttons load through the registry; the page has no extra Load Sample button (`ownSelector()`).
+Nothing runs natively. Tests: `test_syslab`, self-test "syscall lab"; module counts (29, Processes 4).
 
 ## 8. Definition of done
 
@@ -551,8 +547,8 @@ self-test section "syscall lab"; module counts in the self-test (29) and `worksp
 - [ ] LJF / LRTF: `test_ljf_lrtf` passes; both appear in every algorithm list, Compare all (8), the engine replay,
       the integrated run and the process lifecycle.
 - [ ] Load Sample: every module page has the button; `--selftest` "samples" section and `gui_samples_anywhere` pass.
-- [ ] System Call Laboratory: every Lab Journal 06 task is a built-in sample, `test_syslab` and the self-test section
-      "syscall lab" pass, `--layout-report` shows 0 problems, ASan/UBSan clean, `docs/SYSCALL_LAB.md` is accurate.
+- [ ] System Call Laboratory: exactly six animated simulations work, `test_syslab` and the self-test section
+      "syscall lab" pass, `--layout-report` shows 0 problems, `docs/SYSCALL_LAB.md` is accurate.
 
 ---
 

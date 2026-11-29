@@ -848,3 +848,182 @@ Config sampleConfig(const LabSample& s) {
 }
 
 } // namespace syslab
+
+// =================================================================== the six simulation modes
+
+namespace syslab {
+
+const std::vector<SimMode>& simModes() {
+    static const std::vector<SimMode> v = {SimMode::ParentChild, SimMode::Synchronization, SimMode::MultipleChildren,
+                                           SimMode::Termination, SimMode::Zombie, SimMode::Orphan};
+    return v;
+}
+
+std::string simModeId(SimMode m) {
+    switch (m) {
+        case SimMode::ParentChild: return "parent-child";
+        case SimMode::Synchronization: return "synchronization";
+        case SimMode::MultipleChildren: return "multiple-children";
+        case SimMode::Termination: return "termination";
+        case SimMode::Zombie: return "zombie";
+        case SimMode::Orphan: return "orphan";
+    }
+    return "";
+}
+
+std::string simModeTitle(SimMode m) {
+    switch (m) {
+        case SimMode::ParentChild: return "Parent & Child Process";
+        case SimMode::Synchronization: return "Process Synchronization";
+        case SimMode::MultipleChildren: return "Multiple Child Processes";
+        case SimMode::Termination: return "Process Termination";
+        case SimMode::Zombie: return "Zombie Process";
+        case SimMode::Orphan: return "Orphan Process";
+    }
+    return "";
+}
+
+std::string simModeExplanation(SimMode m) {
+    switch (m) {
+        case SimMode::ParentChild:
+            return "fork() copies the running process. Both continue after fork(), but fork() returns the child's PID in the "
+                   "parent and 0 in the child, so each one takes its own branch. The child's PPID is the parent's PID.";
+        case SimMode::Synchronization:
+            return "wait() blocks the parent (Waiting) until a child terminates. The child runs, sleeps and exits; only then "
+                   "does the parent resume and print its last line.";
+        case SimMode::MultipleChildren:
+            return "The parent calls fork() once per loop iteration. Every child gets a unique PID and the same PPID, then "
+                   "exits at once. The parent collects (reaps) each child with wait().";
+        case SimMode::Termination:
+            return "The child ends with exit(5). Its exit status stays in the process table until the parent's wait(&status) "
+                   "collects it; WEXITSTATUS(status) decodes the value 5.";
+        case SimMode::Zombie:
+            return "The child exits while the parent is still sleeping and has not called wait(). The child becomes a ZOMBIE: "
+                   "it keeps its process-table entry but can never run again, until the parent's wait() reaps it.";
+        case SimMode::Orphan:
+            return "The parent exits while its child is still alive. The orphan is adopted by the system reaper (init, PID 1): "
+                   "its PPID changes, and it keeps running.";
+    }
+    return "";
+}
+
+Config simModeConfig(SimMode m, int children) {
+    Config c;
+    c.shellPid = 3152;
+    c.reaperPid = 1;
+    c.firstPid = 4100;
+    c.policy = Policy::ParentFirst;
+    const std::string head = "#include <stdio.h>\n#include <stdlib.h>\n#include <unistd.h>\n#include <sys/wait.h>\n\n";
+    switch (m) {
+        case SimMode::ParentChild:
+            c.programName = "parent_child";
+            c.policy = Policy::RoundRobin;          // one instruction each: the two processes run independently
+            c.quantum = 1;
+            c.source = head +
+                "int main() {\n"
+                "    printf(\"Parent %d starts\\n\", getpid());\n"
+                "    pid_t pid = fork();\n"
+                "    if (pid == 0) {\n"
+                "        printf(\"Child: fork() returned 0, PID %d, PPID %d\\n\", getpid(), getppid());\n"
+                "        printf(\"Child: working on its own copy\\n\");\n"
+                "    } else {\n"
+                "        printf(\"Parent: fork() returned %d, PID %d\\n\", pid, getpid());\n"
+                "        printf(\"Parent: working independently\\n\");\n"
+                "        wait(NULL);\n"
+                "    }\n"
+                "    return 0;\n"
+                "}\n";
+            break;
+        case SimMode::Synchronization:
+            c.programName = "sync";
+            c.source = head +
+                "int main() {\n"
+                "    pid_t pid = fork();\n"
+                "    if (pid == 0) {\n"
+                "        printf(\"Child %d running\\n\", getpid());\n"
+                "        sleep(2);\n"
+                "        printf(\"Child %d done\\n\", getpid());\n"
+                "        exit(0);\n"
+                "    }\n"
+                "    printf(\"Parent waits for child %d\\n\", pid);\n"
+                "    wait(NULL);\n"
+                "    printf(\"Parent resumes: child finished\\n\");\n"
+                "    return 0;\n"
+                "}\n";
+            break;
+        case SimMode::MultipleChildren: {
+            int n = std::clamp(children, 1, 8);
+            c.programName = "children";
+            c.source = head +
+                "int main() {\n"
+                "    int i;\n"
+                "    pid_t pid;\n"
+                "    for (i = 1; i <= " + std::to_string(n) + "; i++) {\n"
+                "        pid = fork();\n"
+                "        if (pid == 0) {\n"
+                "            printf(\"Child %d: PID %d, PPID %d\\n\", i, getpid(), getppid());\n"
+                "            exit(0);\n"
+                "        }\n"
+                "    }\n"
+                "    for (i = 1; i <= " + std::to_string(n) + "; i++) {\n"
+                "        pid = wait(NULL);\n"
+                "        printf(\"Parent collected child %d\\n\", pid);\n"
+                "    }\n"
+                "    return 0;\n"
+                "}\n";
+            break;
+        }
+        case SimMode::Termination:
+            c.programName = "termination";
+            c.source = head +
+                "int main() {\n"
+                "    int status;\n"
+                "    pid_t pid = fork();\n"
+                "    if (pid == 0) {\n"
+                "        printf(\"Child %d calls exit(5)\\n\", getpid());\n"
+                "        exit(5);\n"
+                "    }\n"
+                "    wait(&status);\n"
+                "    if (WIFEXITED(status))\n"
+                "        printf(\"Parent: child exit status %d\\n\", WEXITSTATUS(status));\n"
+                "    return 0;\n"
+                "}\n";
+            break;
+        case SimMode::Zombie:
+            c.programName = "zombie";
+            c.source = head +
+                "int main() {\n"
+                "    pid_t pid = fork();\n"
+                "    if (pid == 0) {\n"
+                "        printf(\"Child %d exits now\\n\", getpid());\n"
+                "        exit(0);\n"
+                "    }\n"
+                "    printf(\"Parent sleeps without calling wait()\\n\");\n"
+                "    sleep(5);\n"
+                "    wait(NULL);\n"
+                "    printf(\"Parent reaped zombie %d\\n\", pid);\n"
+                "    return 0;\n"
+                "}\n";
+            break;
+        case SimMode::Orphan:
+            c.programName = "orphan";
+            c.source = head +
+                "int main() {\n"
+                "    pid_t pid = fork();\n"
+                "    if (pid == 0) {\n"
+                "        printf(\"Child %d: my parent is %d\\n\", getpid(), getppid());\n"
+                "        sleep(3);\n"
+                "        printf(\"Child %d: adopted, parent is now %d\\n\", getpid(), getppid());\n"
+                "        printf(\"Child %d: still running\\n\", getpid());\n"
+                "        return 0;\n"
+                "    }\n"
+                "    sleep(1);\n"
+                "    printf(\"Parent %d exits\\n\", getpid());\n"
+                "    exit(0);\n"
+                "}\n";
+            break;
+    }
+    return c;
+}
+
+} // namespace syslab

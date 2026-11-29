@@ -112,6 +112,8 @@ void PlaybackBar::setLength(int steps) {
     updateUi();
 }
 
+void PlaybackBar::setStopVisible(bool on) { stop_->setVisible(on); }
+
 void PlaybackBar::setPosition(int pos) { go(std::clamp(pos, 0, length_), false); }
 bool PlaybackBar::playing() const { return timer_->isActive(); }
 int PlaybackBar::intervalMs() const { return speed_->value(); }

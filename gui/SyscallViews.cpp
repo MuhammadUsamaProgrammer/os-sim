@@ -1,4 +1,4 @@
-// SyscallViews.cpp - code editor, animated process tree and state timeline of the System Call Laboratory.
+// SyscallViews.cpp - code view and animated process tree of the System Call Laboratory.
 #include "SyscallViews.h"
 #include <QHelpEvent>
 #include <QMouseEvent>
@@ -621,70 +621,4 @@ void ProcessTreeView::paintEvent(QPaintEvent*) {
         p.setPen(ui::contrastRatio(bg, Qt::white) > 3.0 ? QColor(Qt::white) : ui::darkInk());
         p.drawText(lr, Qt::AlignCenter, fl.label);
     }
-}
-
-// =================================================================== timeline
-
-SyscallTimeline::SyscallTimeline(QWidget* parent) : QWidget(parent) { setAccessibleName("Process state timeline"); }
-
-void SyscallTimeline::setTrace(const SysLab* lab) {
-    rows_.clear();
-    times_.clear();
-    steps_ = 0;
-    pos_ = 0;
-    if (lab) {
-        steps_ = lab->length();
-        QMap<int, int> idx;
-        lab->replay([&](int k, const State& s) {
-            times_.push_back(s.timeMs);
-            for (const Proc& p : s.procs) {
-                if (p.system) continue;
-                if (!idx.contains(p.pid)) {
-                    idx[p.pid] = (int)rows_.size();
-                    rows_.push_back({p.pid, QString::fromStdString(p.name), std::vector<signed char>(steps_ + 1, -1)});
-                }
-                rows_[idx[p.pid]].st[k] = (signed char)p.state;
-            }
-        });
-    }
-    updateGeometry();
-    resize(sizeHint());
-    update();
-}
-
-void SyscallTimeline::setPosition(int pos) { pos_ = pos; update(); }
-
-QSize SyscallTimeline::sizeHint() const {
-    return {110 + (steps_ + 1) * 12 + 20, 34 + std::max(1, (int)rows_.size()) * 20};
-}
-
-void SyscallTimeline::paintEvent(QPaintEvent* e) {
-    QPainter p(this);
-    p.fillRect(rect(), palette().base());
-    if (rows_.empty()) {
-        p.setPen(faint(this, 150));
-        p.drawText(rect(), Qt::AlignCenter, "No program processes yet");
-        return;
-    }
-    const int lw = 110, cw = 12, rh = 20, top = 24;
-    p.setPen(ink(this));
-    p.drawText(QRect(4, 2, lw - 8, 18), Qt::AlignVCenter, "PID / step");
-    int first = std::max(0, (e->rect().left() - lw) / cw - 1), last = std::min(steps_, (e->rect().right() - lw) / cw + 1);
-    for (int k = first; k <= last; ++k)
-        if (k % 5 == 0) p.drawText(QRect(lw + k * cw - 10, 2, 32, 18), Qt::AlignLeft | Qt::AlignVCenter, QString::number(k));
-    for (size_t r = 0; r < rows_.size(); ++r) {
-        int y = top + (int)r * rh;
-        p.setPen(ink(this));
-        p.drawText(QRect(4, y, lw - 8, rh), Qt::AlignVCenter, QString("%1 %2").arg(rows_[r].pid).arg(rows_[r].name));
-        for (int k = first; k <= last; ++k) {
-            signed char s = rows_[r].st[k];
-            if (s < 0) continue;
-            QColor c = sysStateColor((PState)s);
-            if ((PState)s == PState::Reaped) c.setAlpha(60);
-            p.fillRect(QRect(lw + k * cw, y + 3, cw, rh - 6), c);
-        }
-    }
-    int x = lw + pos_ * cw + cw / 2;
-    p.setPen(QPen(palette().highlight().color(), 2));
-    p.drawLine(x, top - 4, x, top + (int)rows_.size() * rh);
 }

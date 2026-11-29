@@ -467,5 +467,81 @@ int main() {
         std::string t = runText(c, &s);
         CHECK(countOf(t, "hi there\n") == 1 && s.lastStatus == 0);
     }
+    // ---------------------------------------------------------------- the six GUI simulation modes
+    {
+        CHECK(simModes().size() == 6);
+        std::set<std::string> ids;
+        for (SimMode m : simModes()) {
+            ids.insert(simModeId(m));
+            CHECK(!simModeTitle(m).empty() && !simModeExplanation(m).empty());
+            SysLab lab(simModeConfig(m));
+            lab.runToEnd();
+            CHECK(lab.finished() && !lab.state().halted && lab.state().counts().existing == 0);
+        }
+        CHECK(ids.size() == 6);
+        // Parent & Child: two return values, PPID = parent, independent (interleaved) execution
+        {
+            SysLab lab(simModeConfig(SimMode::ParentChild));
+            lab.runToEnd();
+            std::string t = lab.terminalText(lab.length());
+            CHECK(countOf(t, "Child: fork() returned 0, PID 4101, PPID 4100") == 1);
+            CHECK(countOf(t, "Parent: fork() returned 4101, PID 4100") == 1);
+            int switches = 0, last = 0;
+            for (const StepInfo& i : lab.steps()) if (!i.system && i.actor) { if (last && i.actor != last) ++switches; last = i.actor; }
+            CHECK(switches >= 3);
+        }
+        // Synchronization: the parent is Waiting while the child runs, and resumes last
+        {
+            SysLab lab(simModeConfig(SimMode::Synchronization));
+            bool waitingWhileChildRuns = false;
+            while (lab.step()) {
+                const Proc* p = lab.state().find(4100);
+                const Proc* c = lab.state().find(4101);
+                if (p && c && p->state == PState::Waiting && c->alive()) waitingWhileChildRuns = true;
+            }
+            std::string t = lab.terminalText(lab.length());
+            CHECK(waitingWhileChildRuns && t.find("Child 4101 done") < t.find("Parent resumes"));
+        }
+        // Multiple children: N direct children with unique PIDs and the same parent, all collected
+        for (int n : {1, 3, 5, 8}) {
+            State s;
+            std::string t = runText(simModeConfig(SimMode::MultipleChildren, n), &s);
+            CHECK(s.stats.childrenCreated == n && (int)s.find(4100)->forked.size() == n);
+            CHECK(countOf(t, "PPID 4100") == n && countOf(t, "Parent collected child") == n);
+            for (int c : s.find(4100)->forked) CHECK(s.find(c)->origPpid == 4100 && s.find(c)->reapedBy == 4100);
+        }
+        CHECK(simModeConfig(SimMode::MultipleChildren, 50).source == simModeConfig(SimMode::MultipleChildren, 8).source);
+        // Termination: exit(5) kept by the zombie, collected and decoded by the parent
+        {
+            State s;
+            std::string t = runText(simModeConfig(SimMode::Termination), &s);
+            CHECK(countOf(t, "child exit status 5") == 1);
+            CHECK(s.find(4101)->exitCode == 5 && s.find(4101)->waitStatus == 1280 && s.find(4101)->reapedBy == 4100);
+        }
+        // Zombie: the child is a zombie while the parent sleeps, cannot run, then is reaped by the parent
+        {
+            SysLab lab(simModeConfig(SimMode::Zombie));
+            bool zombie = false;
+            while (lab.step()) {
+                const Proc* c = lab.state().find(4101);
+                const Proc* p = lab.state().find(4100);
+                if (c && c->state == PState::Zombie && p->state == PState::Sleeping) {
+                    zombie = true;
+                    std::string why;
+                    if (!lab.systemPending()) CHECK(!lab.step(4101, &why));
+                }
+            }
+            CHECK(zombie && lab.state().find(4101)->reapedBy == 4100);
+        }
+        // Orphan: adopted by init, PPID changes, keeps running
+        {
+            State s;
+            std::string t = runText(simModeConfig(SimMode::Orphan), &s);
+            CHECK(countOf(t, "Child 4101: my parent is 4100") == 1);
+            CHECK(countOf(t, "Child 4101: adopted, parent is now 1") == 1);
+            CHECK(t.find("Parent 4100 exits") < t.find("adopted") && countOf(t, "still running") == 1);
+            CHECK(s.find(4101)->ppid == 1 && s.find(4101)->origPpid == 4100 && s.stats.reparented == 1);
+        }
+    }
     return report("test_syslab");
 }

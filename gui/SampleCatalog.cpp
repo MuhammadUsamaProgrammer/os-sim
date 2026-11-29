@@ -250,20 +250,13 @@ void MainWindow::registerSamples() {
     }
 
     // ---------------------------------------------------------------- Processes > System Call Laboratory
-    // Every Lab Journal 06 program and the labelled additional examples (core/syslab_samples.cpp).
-    for (const syslab::LabSample& s : syslab::labSamples()) {
-        QString id = q(s.id);
-        QString params = QString("./%1, %2").arg(q(s.programName), syslab::policyName(s.policy));
-        if (s.forkFail != syslab::ForkFail::None) params += ", simulated fork failure";
-        if (!s.shell.empty()) {
-            QStringList c;
-            for (const std::string& x : s.shell) c << q(x);
-            params += ", terminal: " + c.join("; ");
-        }
-        reg(B("processes.syscalls", id, q(s.title), q(s.description) + " Expected: " + q(s.expected)).cat(q(s.category))
-                .mode(s.journal ? "Simulation (virtual processes) - " + q(s.task) : "Simulation (virtual processes) - additional example")
-                .params(params).level(s.journal ? "Beginner" : s.category == "Advanced Fork Scenarios" ? "Advanced" : "Intermediate")
-                .load([this, id] { return syscalls_->loadSample(id); }));
+    // Exactly the page's six simulations (no other variants). The page's own six buttons are its
+    // selector and load through the registry, so the page gets no second "Load Sample" button.
+    for (syslab::SimMode m : syslab::simModes()) {
+        reg(B("processes.syscalls", q(syslab::simModeId(m)), q(syslab::simModeTitle(m)), q(syslab::simModeExplanation(m)))
+                .cat("Simulations").mode("Simulation (virtual processes)")
+                .params(m == syslab::SimMode::MultipleChildren ? "3 direct children (adjustable 1-8)" : "fixed program")
+                .level("Beginner").load([this, m] { return syscalls_->setMode(m); }));
     }
 
     // ---------------------------------------------------------------- Memory > Page replacement
@@ -529,10 +522,14 @@ QStringList MainWindow::sampleModules() const {
 }
 
 // One Load Sample button at the top of every module's configuration panel.
+// Modules whose page already IS a short list of the registered samples (System Call Laboratory:
+// six simulation buttons). They get no extra Load Sample button (no duplicate selector).
+bool MainWindow::ownSelector(const QString& module) { return module == "processes.syscalls"; }
+
 void MainWindow::installSampleButtons() {
     for (const QString& id : sampleModules()) {
         QWidget* page = modules_->page(id);
-        if (!page || samples_->forModule(id).empty()) continue;
+        if (!page || samples_->forModule(id).empty() || ownSelector(id)) continue;
         auto* b = new SampleButton(samples_, id);
         b->setDialogTitle(modules_->name(id));
         if (!installInSampleSlot(page, b)) {
@@ -757,12 +754,19 @@ int MainWindow::runSampleSelfTest() {
 
     // 1. every leaf module has samples and a visible, prominent Load Sample button
     QStringList leaves = sampleModules();
-    int buttons = 0;
+    int buttons = 0, ownSelectors = 0;
     for (const QString& id : leaves) {
         QWidget* page = modules_->page(id);
         SampleButton* b = nullptr;
         for (SampleButton* c : page ? page->findChildren<SampleButton*>() : QList<SampleButton*>()) if (c->module() == id) b = c;
         bool has = !samples_->forModule(id).empty();
+        if (ownSelector(id)) {
+            sCheck(has && !b && syscalls_->modeButtonCount() == (int)samples_->forModule(id).size(),
+                   QString("%1: its %2 simulation buttons are the selector (no duplicate Load Sample button)").arg(id).arg(samples_->forModule(id).size()));
+            ++buttons;                    // the module's own selector stands in for the button
+            ++ownSelectors;
+            continue;
+        }
         sCheck(has && b, QString("%1: %2 sample(s) and a Load Sample button").arg(id).arg(samples_->forModule(id).size()));
         if (!b) continue;
         ++buttons;
@@ -780,7 +784,7 @@ int MainWindow::runSampleSelfTest() {
         for (const QString& s : ids) relevant = relevant && samples_->find(s) && samples_->find(s)->module == id;
         sCheck(relevant && ids.size() == (int)samples_->forModule(id).size(), id + ": the menu offers only this module's samples");
     }
-    sCheck(buttons == leaves.size(), QString("%1 Load Sample buttons for %2 modules").arg(buttons).arg(leaves.size()));
+    sCheck(buttons == leaves.size(), QString("%1 sample selectors (Load Sample buttons or a page's own buttons) for %2 modules").arg(buttons).arg(leaves.size()));
 
     // 2. every sample loads (validated, populated); exactly one loaded() per load; no auto-run
     int emitted = 0;
@@ -896,7 +900,7 @@ int MainWindow::runSampleSelfTest() {
         QApplication::processEvents();
         double worst = 21;
         for (SampleButton* b : findChildren<SampleButton*>()) worst = std::min(worst, ui::contrastRatio(b->foreground(), b->background()));
-        sCheck(worst >= 4.5 && findChildren<SampleButton*>().size() == buttons,
+        sCheck(worst >= 4.5 && findChildren<SampleButton*>().size() == buttons - ownSelectors,
                QString("%1 theme: Load Sample contrast %2:1").arg(dark ? "dark" : "light").arg(worst, 0, 'f', 2));
     }
     setDarkTheme(wasDark);

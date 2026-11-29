@@ -329,4 +329,15 @@ const std::vector<LabSample>& labSamples();
 const LabSample* findLabSample(const std::string& id);
 Config sampleConfig(const LabSample& s);
 
+// ------------------------------------------------------------------ the six simulation modes (GUI)
+// The System Call Laboratory page offers exactly these generic simulations. Each one is a short,
+// generated program in the supported C subset with a fixed execution policy, run by SysLab.
+enum class SimMode { ParentChild, Synchronization, MultipleChildren, Termination, Zombie, Orphan };
+const std::vector<SimMode>& simModes();
+std::string simModeId(SimMode m);            // stable id, e.g. "parent-child"
+std::string simModeTitle(SimMode m);         // "Parent & Child Process", ...
+std::string simModeExplanation(SimMode m);   // short explanation of the concept
+// Program and settings of a mode; children = number of direct children (MultipleChildren, 1..8).
+Config simModeConfig(SimMode m, int children = 3);
+
 } // namespace syslab

@@ -1,6 +1,6 @@
 // console_main.cpp - console demo of OS-Sim (executable ossim_console).
 // Usage: ossim_console [all | sched [file.csv] [quantum] | memory [refs|file] [frames] | deadlock [banker.txt] [detect.txt]\n                      | engine [file.csv] [fcfs|sjf|srtf|ljf|lrtf|rr|prio|prio-p] [quantum] [--real] | sync [--real]
-//                      | syscall [sample-id | file.c] [--events] [--policy parent|child|rr|seed=N]]
+//                      | syscall [modes | <mode> | all | sample-id | file.c] [--events] [--policy=parent|child|rr|seed=N]]
 // With no arguments it runs every demo on the sample files.
 #include <cstdio>
 #include <iostream>
@@ -196,7 +196,15 @@ static void demoSyscall(const std::vector<std::string>& args) {
     }
     std::vector<Config> runs;
     std::vector<std::string> titles;
-    if (what.empty() || what == "all") {
+    SimMode mode = SimMode::ParentChild;
+    bool isMode = false;
+    for (SimMode m : simModes()) if (simModeId(m) == what) { mode = m; isMode = true; }
+    if (what.empty() || what == "modes") {      // the six simulations of the GUI page
+        for (SimMode m : simModes()) { runs.push_back(simModeConfig(m)); titles.push_back(simModeTitle(m)); }
+    } else if (isMode) {
+        runs.push_back(simModeConfig(mode));
+        titles.push_back(simModeTitle(mode));
+    } else if (what == "all") {
         for (const LabSample& s : labSamples()) { runs.push_back(sampleConfig(s)); titles.push_back(s.title); }
     } else if (const LabSample* s = findLabSample(what)) {
         runs.push_back(sampleConfig(*s));
@@ -267,7 +275,7 @@ int main(int argc, char** argv) {
             demoMemory(readTextFile("samples/refstring_standard.txt"), 3);
             demoDeadlock("samples/banker_sample.txt", "samples/deadlock_sample.txt");
         } else {
-            std::cerr << "usage: ossim_console [all | sched [file.csv] [quantum] | memory [refs|file] [frames] | deadlock [banker.txt] [detect.txt]\n                      | engine [file.csv] [fcfs|sjf|srtf|ljf|lrtf|rr|prio|prio-p] [quantum] [--real] | sync [--real]\n                      | syscall [sample-id | file.c] [--events] [--policy=parent|child|rr|seed=N]]\n";
+            std::cerr << "usage: ossim_console [all | sched [file.csv] [quantum] | memory [refs|file] [frames] | deadlock [banker.txt] [detect.txt]\n                      | engine [file.csv] [fcfs|sjf|srtf|ljf|lrtf|rr|prio|prio-p] [quantum] [--real] | sync [--real]\n                      | syscall [modes | <mode> | all | sample-id | file.c] [--events] [--policy=parent|child|rr|seed=N]]\n";
             return 2;
         }
     } catch (const std::exception& e) {

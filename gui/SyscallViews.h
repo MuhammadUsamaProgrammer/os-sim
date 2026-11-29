@@ -9,7 +9,6 @@
 //                     shown step are highlighted. Node positions are interpolated between two model
 //                     snapshots (the animation only shows real state transitions). Zoom (wheel,
 //                     buttons), pan (drag), fit (double-click); click selects a process.
-//   SyscallTimeline   one row per program process, one column per step, coloured by state.
 #pragma once
 #include <QMap>
 #include <QPlainTextEdit>
@@ -116,22 +115,4 @@ private:
     QString message_;
     QRectF bounds_;
     const syslab::State* last_ = nullptr;
-};
-
-class SyscallTimeline : public QWidget {
-    Q_OBJECT
-public:
-    explicit SyscallTimeline(QWidget* parent = nullptr);
-    void setTrace(const syslab::SysLab* lab);    // computes the rows (one linear replay)
-    void setPosition(int pos);
-    int rowCount() const { return (int)rows_.size(); }
-    QSize sizeHint() const override;
-    QSize minimumSizeHint() const override { return {120, 60}; }
-protected:
-    void paintEvent(QPaintEvent*) override;
-private:
-    struct Row { int pid; QString name; std::vector<signed char> st; };   // -1 = not existing
-    std::vector<Row> rows_;
-    std::vector<long long> times_;
-    int steps_ = 0, pos_ = 0;
 };

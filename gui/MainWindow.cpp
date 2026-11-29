@@ -97,7 +97,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     procArea_->addTab(sysmon_, "System Monitor");
     jobs_ = new JobControlPage;
     procArea_->addTab(jobs_, "Job Control");
-    syscalls_ = new SyscallLabPage;               // Lab Journal 06: fork / wait / exit / exec laboratory
+    syscalls_ = new SyscallLabPage;               // six animated process simulations (fork, wait, exit, zombie, orphan)
     procArea_->addTab(syscalls_, "System Call Laboratory");
     tabs_->insertTab(1, new PageScroll(procArea_), "Processes");
     tabs_->addTab(new PageScroll(threads_), "Threads");
@@ -165,7 +165,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
     registerModules();
     registerSamples();                   // central sample catalogue (gui/SampleCatalog.cpp)
-    syscalls_->setSampleLoader([this](const QString& id) { return samples_->load("processes.syscalls/" + id); });
+    syscalls_->setModeLoader([this](syslab::SimMode m) { return samples_->load("processes.syscalls/" + QString::fromStdString(syslab::simModeId(m))); });
     installSampleButtons();              // one Load Sample button per module page
     buildMenus();
     statusBar()->showMessage("Ready. Use the Load Sample button of any module (or File > Load Built-in Sample), or enter your own input.");
@@ -1274,130 +1274,97 @@ int MainWindow::runSelfTest() {
         }
     }
 
-    // ---- Processes > System Call Laboratory (Lab Journal 06 interpreter)
+    // ---- Processes > System Call Laboratory (six animated simulations)
     {
+        using syslab::SimMode;
+        using syslab::PState;
         SyscallLabPage* sl = syscalls_;
         showTab(sl);
-        int failedSamples = 0;
-        for (const syslab::LabSample& s : syslab::labSamples()) {
-            bool ok = sl->loadSample(QString::fromStdString(s.id)) && sl->lab() && sl->lab()->finished() && !sl->lab()->state().halted;
-            sl->runToEnd();
-            ok = ok && sl->shownPosition() == sl->lab()->length() && !sl->terminalText().isEmpty();
-            if (!ok) { ++failedSamples; std::printf("[selftest] syscall sample %s failed\n", s.id.c_str()); }
-        }
-        stCheck(failedSamples == 0, QString("syscall lab: all %1 samples load, run and show terminal output").arg(syslab::labSamples().size()));
-        if (!qEnvironmentVariable("OSSIM_SHOTS").isEmpty())          // documentation screenshots only
-            for (const char* id : {"task1", "task2", "task3", "task6a", "task6b", "task7", "task7b", "exec-fail", "variables"}) {
-                sl->loadSample(id);
-                sl->runToEnd();
-                shot(this, QString("syscall_%1").arg(QString(id).replace('-', '_')));
-            }
-        sl->loadSample("task1");
-        sl->runToEnd();
-        stCheck(sl->terminalText().count("After fork()") == 2 && sl->terminalText().count("Before fork()") == 1 &&
-                sl->statistic("Total processes created") == "2" && sl->statistic("Child processes created") == "1",
-                "syscall lab Task 1: 1 x Before, 2 x After, 2 processes");
-        // playback controls: next / previous restore the earlier terminal, run / pause / stop
+        stCheck(sl->modeButtonCount() == 6 && samples_->forModule("processes.syscalls").size() == 6,
+                "syscall lab: exactly six simulation modes (buttons and registered samples)");
         PlaybackBar* bar = sl->playback();
-        bar->stop();
+        auto firstWhere = [&](auto cond) {              // moves to the first step where cond() holds
+            for (int k = 0; k <= bar->length(); ++k) { bar->setPosition(k); if (cond()) return true; }
+            return false;
+        };
+        auto st = [&](int pid) { const syslab::Proc* p = sl->shown().find(pid); return p ? p->state : PState::Reaped; };
+        int nonEmpty = 0;
+        for (SimMode m : syslab::simModes()) {
+            bool ok = samples_->load("processes.syscalls/" + QString::fromStdString(syslab::simModeId(m))) && sl->mode() == m &&
+                      sl->shownPosition() == 0 && bar->length() > 5 && !bar->playing();
+            sl->runToEnd();
+            ok = ok && !sl->terminalText().isEmpty() && !sl->logText().isEmpty() && sl->treeView()->nodeCount() >= 4;
+            nonEmpty += ok;
+        }
+        stCheck(nonEmpty == 6, "syscall lab: every mode is prepared at step 0 on selection and runs to the end");
+        // 1. Parent & Child
+        sl->setMode(SimMode::ParentChild);
+        stCheck(firstWhere([&] { return sl->shown().find(4101) != nullptr; }), "syscall lab parent & child: fork creates PID 4101");
+        sl->selectProcess(4101);
+        QString ins = sl->inspectorText();
+        stCheck(ins.contains("PID: 4101") && ins.contains("PPID: 4100") && ins.contains("fork() returned 0") && ins.contains("Current operation"),
+                "syscall lab parent & child: inspector shows PID, PPID and the child's fork() value 0");
+        sl->runToEnd();
+        stCheck(sl->terminalText().contains("fork() returned 4101") && sl->terminalText().contains("fork() returned 0"),
+                "syscall lab parent & child: both fork() return values in the terminal");
+        bar->setPosition(6);
+        shot(this, "syscall_parent_child");
+        // 2. Synchronization
+        sl->setMode(SimMode::Synchronization);
+        stCheck(firstWhere([&] { return st(4100) == PState::Waiting; }) && st(4101) != PState::Reaped,
+                "syscall lab synchronization: the parent enters Waiting while the child exists");
+        shot(this, "syscall_synchronization");
+        bool resumed = firstWhere([&] { return sl->terminalText().contains("Parent resumes"); });
+        stCheck(resumed && st(4101) == PState::Reaped, "syscall lab synchronization: the parent resumes after the child was collected");
+        // 3. Multiple children (adjustable count)
+        sl->setMode(SimMode::MultipleChildren);
+        sl->setChildren(5);
+        sl->runToEnd();
+        stCheck(sl->lab()->state().stats.childrenCreated == 5 && sl->terminalText().count("PPID 4100") == 5 &&
+                sl->terminalText().count("Parent collected child") == 5, "syscall lab multiple children: 5 children, all collected");
+        firstWhere([&] { return sl->shown().find(4105) && st(4105) == PState::Zombie; });
+        shot(this, "syscall_multiple_children");
+        sl->setChildren(3);
+        // 4. Termination
+        sl->setMode(SimMode::Termination);
+        firstWhere([&] { return st(4101) == PState::Zombie; });
+        sl->selectProcess(4101);
+        stCheck(sl->inspectorText().contains("Exit status: 5"), "syscall lab termination: the child's exit status 5 is shown");
+        shot(this, "syscall_termination");
+        sl->runToEnd();
+        stCheck(sl->terminalText().contains("child exit status 5"), "syscall lab termination: the parent collects status 5 with wait()");
+        // 5. Zombie
+        sl->setMode(SimMode::Zombie);
+        bool z = firstWhere([&] { return st(4101) == PState::Zombie && st(4100) == PState::Sleeping; });
+        sl->selectProcess(4101);
+        stCheck(z && sl->inspectorText().contains("cannot run any more"), "syscall lab zombie: the zombie keeps its entry and cannot run");
+        shot(this, "syscall_zombie");
+        sl->runToEnd();
+        stCheck(st(4101) == PState::Reaped && sl->shown().find(4101)->reapedBy == 4100, "syscall lab zombie: the parent reaps it");
+        // 6. Orphan
+        sl->setMode(SimMode::Orphan);
+        bool adopted = firstWhere([&] { const syslab::Proc* c = sl->shown().find(4101); return c && c->ppid == 1; });
+        sl->selectProcess(4101);
+        stCheck(adopted && sl->inspectorText().contains("adopted by init"), "syscall lab orphan: PPID changes to 1 (adopted by init)");
+        shot(this, "syscall_orphan");
+        sl->runToEnd();
+        stCheck(sl->terminalText().contains("still running"), "syscall lab orphan: the adopted child keeps running");
+        // playback: Run / Pause, Previous restores, Reset rebuilds
+        sl->setMode(SimMode::ParentChild);
         bar->next(); bar->next(); bar->next();
         QString t3 = sl->terminalText();
         bar->next();
         bar->prev();
-        stCheck(sl->shownPosition() == 3 && sl->terminalText() == t3, "syscall lab: Previous restores the terminal and the state");
+        stCheck(sl->shownPosition() == 3 && sl->terminalText() == t3, "syscall lab: Previous restores the state and terminal");
         bar->setIntervalMs(50);
         bar->run();
-        bool moved = waitFor([&] { return bar->position() >= 2; }, 3000);
+        bool moved = waitFor([&] { return bar->position() >= 5; }, 3000);
         bar->pause();
         int held = bar->position();
         QApplication::processEvents();
         stCheck(moved && !bar->playing() && bar->position() == held, "syscall lab: Run plays, Pause holds the position");
-        bar->stop();
-        stCheck(sl->shownPosition() == 0, "syscall lab: Stop returns to the initial state");
-        // inspector
-        sl->loadSample("task4");
-        sl->runToEnd();
-        sl->selectProcess(21141);
-        QString ins = sl->inspectorText();
-        stCheck(ins.contains("PID: 21141") && ins.contains("Original parent: 21140") && ins.contains("fork() return value: 0") &&
-                ins.contains("Reaped"), "syscall lab: inspector shows PID, creator, fork() = 0 and the reaped state");
-        shot(this, "syscall_task4_parent_child");
-        // manual mode: choose the child first, then a new branch after Previous
-        sl->setPolicy(syslab::Policy::Manual);
-        stCheck(sl->execute(21140).isEmpty(), "syscall lab manual: parent executes fork()");
-        for (int i = 0; i < 4; ++i) sl->execute(21141);
-        QString tm = sl->terminalText();
-        stCheck(tm.contains("This is the Child Process") && !tm.contains("This is the Parent Process"), "syscall lab manual: the child prints first");
-        stCheck(!sl->execute(99999).isEmpty(), "syscall lab manual: a non-existent process is refused");
-        int len = sl->lab()->length();
-        bar->prev(); bar->prev();
-        stCheck(sl->execute(21140).isEmpty() && sl->lab()->length() == len - 1, "syscall lab manual: a choice after Previous starts a new branch");
-        sl->setPolicy(syslab::Policy::ParentFirst);
-        // invalid source never crashes; fixing it recovers
-        int w0 = ui::warningCount();
-        sl->setSource("int main() {\n    foo();\n}\n", "bad");
-        stCheck(!sl->compileError().isEmpty() && sl->compileError().contains("line 2") && bar->length() == 0 && ui::warningCount() == w0,
-                "syscall lab: invalid source is rejected with a line number (no crash, no modal)");
-        sl->setSource("int main() {\n    while (1) { fork(); }\n}\n", "bomb");
-        stCheck(sl->lab() && sl->lab()->state().halted && sl->lab()->state().stats.created == 64, "syscall lab: a fork bomb stops at the 64-process limit");
-        // zombie + simulated ps, orphan re-parenting, exec image
-        sl->loadSample("task9");
-        bool zombie = false;
-        for (int k = 0; k <= bar->length() && !zombie; ++k) {
-            bar->setPosition(k);
-            const syslab::Proc* c = sl->shown().find(21952);
-            if (c && c->state == syslab::PState::Zombie && sl->shown().find(21951)->state == syslab::PState::Sleeping) zombie = true;
-        }
-        QString ps = sl->runShell("ps");
-        stCheck(zombie && ps.contains("<defunct>") && ps.contains(" Z "), "syscall lab Task 9: the zombie shows state Z in the simulated ps");
-        sl->selectProcess(21952);
-        shot(this, "syscall_task9_zombie");
-        sl->runToEnd();
-        stCheck(sl->terminalText().contains("Parent collected child process.") && sl->shown().timeMs >= 30000, "syscall lab Task 9: parent reaps after 30 simulated s");
-        sl->loadSample("task8");
-        sl->runToEnd();
-        const syslab::Proc* orphan = sl->shown().find(21800);
-        stCheck(orphan && orphan->ppid == 1410 && orphan->origPpid == 21799 && sl->terminalText().contains("New PPID = 1410"),
-                "syscall lab Task 8: orphan re-parented to the subreaper 1410");
-        for (int k = 0; k <= bar->length(); ++k) {
-            bar->setPosition(k);
-            const syslab::Proc* c = sl->shown().find(21800);
-            if (c && c->ppid == 1410 && sl->shown().find(21799) && sl->shown().find(21799)->state != syslab::PState::Running) break;
-        }
-        sl->selectProcess(21800);
-        shot(this, "syscall_task8_orphan");
-        sl->loadSample("task10");
-        bool lsImage = false;
-        for (int k = 0; k <= bar->length() && !lsImage; ++k) {
-            bar->setPosition(k);
-            const syslab::Proc* c = sl->shown().find(22011);
-            if (c && c->image && c->image->name == "/bin/ls") {
-                lsImage = true;
-                sl->selectProcess(22011);
-                lsImage = sl->inspectorText().contains("Program image: /bin/ls") && sl->inspectorText().contains("PID: 22011");
-            }
-        }
-        stCheck(lsImage, "syscall lab Task 10: exec keeps PID 22011 and the inspector shows the /bin/ls image");
-        shot(this, "syscall_task10_exec");
-        sl->runToEnd();
-        stCheck(!sl->terminalText().contains("This line will not print") && sl->terminalText().contains("total "), "syscall lab Task 10: code after a successful exec never runs");
-        sl->loadSample("task5");
-        bar->setPosition(bar->length() / 2);
-        shot(this, "syscall_task5_wait");
-        sl->loadSample("short-circuit");
-        sl->runToEnd();
-        stCheck(sl->statistic("Total processes created") == "5" && sl->treeView()->nodeCount() >= 5, "syscall lab: fork() && fork() || fork() makes 5 processes");
-        shot(this, "syscall_short_circuit");
-        if (!qEnvironmentVariable("OSSIM_SHOTS").isEmpty()) {
-            setDarkTheme(true);
-            sl->loadSample("task6b");
-            bar->setPosition(bar->length() - 3);
-            shot(this, "syscall_task6b_dark");
-            setDarkTheme(false);
-        }
         // hiding the sub-tab pauses playback and keeps the state
-        sl->loadSample("task6a");
-        bar->setIntervalMs(60);
+        sl->setMode(SimMode::MultipleChildren);
         bar->run();
         waitFor([&] { return bar->position() >= 3; }, 3000);
         modules_->setVisible("processes.syscalls", false);
@@ -1405,13 +1372,16 @@ int MainWindow::runSelfTest() {
         QApplication::processEvents();
         bool paused = !bar->playing() && bar->position() == kept;
         modules_->setVisible("processes.syscalls", true);
-        stCheck(paused && sl->currentSample() == "task6a" && sl->shownPosition() == kept, "syscall lab: hiding pauses playback and keeps the state");
+        stCheck(paused && sl->mode() == SimMode::MultipleChildren && sl->shownPosition() == kept, "syscall lab: hiding pauses playback and keeps the state");
         modules_->showAll();
-        if (NativeRunner::available()) {
-            bool ok = sl->startLiveDemo("fork") && waitFor([&] { return !sl->liveRunning(); }, 10000);
-            stCheck(ok && sl->liveExitCode() == 0, "syscall lab live demo: real fork/wait on application-owned children, all reaped");
+        if (!qEnvironmentVariable("OSSIM_SHOTS").isEmpty()) {
+            setDarkTheme(true);
+            sl->setMode(SimMode::Orphan);
+            bar->setPosition(bar->length() - 4);
+            shot(this, "syscall_orphan_dark");
+            setDarkTheme(false);
         }
-        sl->loadSample("task1");
+        sl->setMode(SimMode::ParentChild);
     }
 
     // ---- Phase 3: Processes > System Monitor (live, sampled on a worker thread)
