@@ -76,6 +76,7 @@ All seven objectives are met (see Section 7).
 | Demand paging, thrashing | `core/memadv.cpp`: `runDemandPaging()` (uses `FramePool`), `runThrashing()`, `multiprogrammingCurve()` | page-fault steps, dirty write-back, working set, utilisation model |
 | Polling, interrupts, DMA | `core/iomodel.cpp`: `runIo()`, `compareIo()` | logical-tick bus model, pending IRQ queue, DMA setup / completion, cycle stealing |
 | Threading models | `core/threads.cpp`: `runThreads()`; `apps/ossim_helper.cpp`: `demoThreads()` | Many-to-One, One-to-One, Many-to-Many; real `pthread_create` / `pthread_join` with arguments and results |
+| Process system calls (Lab Journal 06) | `core/syslab.cpp`: `SysLab::doUser()` (`Builtin::Fork`, `Wait`, `Waitpid`, `Sleep`, `Exit`, `Exec*`), `Exec::terminate()`, `Exec::reap()`, `SysLab::doSystem()` | simulated `fork()` clones the whole execution context (PC, stack, variables) with return values child 0 / parent PID; `wait()` blocks and reaps zombies; `exit()` keeps the encoded status; orphans re-parented to init / subreaper; `exec` replaces the image, same PID; simulated clock |
 
 ## 4. System design
 
@@ -296,6 +297,27 @@ and the line just executed), a live variable table (changed values highlighted),
 log, statistics with *theory vs observed*, the comparison page (table + bar chart) and the real-demo page.
 `SyncBridge` runs the real demo on a `std::thread` and forwards lines with queued signals.
 
+### 5.10 System Call Laboratory (`core/syslab.*`, `gui/SyscallLabTab.*`, `gui/SyscallViews.*`)
+
+Processes > System Call Laboratory covers the ten exercises of Lab Journal 06 (fork, getpid, getppid, wait,
+sleep, exit / WIFEXITED / WEXITSTATUS, orphan, zombie, execl / execvp). The journal's C programs run unchanged
+in a deterministic educational interpreter: a lexer and recursive-descent compiler translate a documented C
+subset into stack bytecode annotated with source lines; `SysLab` executes it with **virtual processes**. Each
+process has its own PID, current and original parent, state (Ready, Running, Waiting, Sleeping, Zombie, Reaped),
+program counter, operand stack, variables, children, wake-up time, waiting condition, exit / wait status and
+program image. `fork()` copies the whole context and pushes different return values, so `fork()` inside
+expressions (`fork() && fork() || fork()`) is exact. `wait()` blocks until a child terminates and then reaps the
+zombie; `exit()` keeps `(code & 0xff) << 8`; when a parent terminates, its children are re-parented to init or a
+subreaper (1410, as in the journal screenshot); `exec` replaces the image with a generated virtual program
+(`/bin/ls` over a controlled virtual directory) while PID and parent stay the same. A modelled shell runs the
+terminal commands (`./prog`, `./prog &`, `echo $$`, `echo $?`, `ps aux | grep Z`, `sleep N`) and reaps its jobs;
+`sleep()` uses a simulated clock that jumps over idle time. Execution policies: parent first, child first, round
+robin, seeded interleaving and manual choice; step-back uses checkpoints and replay. The GUI shows an editor with
+per-process execution markers, an animated process tree (current parent vs creator), an inspector, the terminal,
+the system call log, a timeline, the process table, statistics and the predefined Live Linux demos. Details,
+coverage matrix and the documented differences between the journal's screenshots and its code:
+`docs/SYSCALL_LAB.md`.
+
 ## 6. Testing
 
 `ctest` runs seven programs. All checks pass with zero compiler warnings (`-Wall -Wextra`):
@@ -445,6 +467,31 @@ the others finish. Without auto-recover the run stops in the deadlock. The logs 
 - `gui_samples_anywhere`: `ossim --sample-report --load-all` from `build/gui` with
   `OSSIM_FORCE_EMBEDDED_SAMPLES=1` (only the embedded copy) loads every sample.
 
+### 6.7d System Call Laboratory tests (`test_syslab`, 716 checks; self-test section "syscall lab")
+- every built-in sample (28) runs to completion; Task 1: 1 x "Before", 2 x "After", 2 processes, 1 child;
+  Task 6 B: 4 processes, one grandchild; loop: exactly 3 direct children; three forks: 8; short-circuit: 5;
+- fork return values (child 0, parent the child's PID) in both processes; failed fork creates no child
+  (`$?` = 1); failing only the 2nd fork of Task 6 B gives 3 processes;
+- PIDs across runs (20790, 20791, 20792), PPID = shell = `echo $$` = 3152; independent variables (child 15,
+  parent 5);
+- Task 5: the parent never prints "Child has finished." before the child is reaped, under every policy; a
+  Waiting parent cannot be selected in manual mode; the run ends at t = 2.0xx simulated seconds;
+- Task 7: encoded status 1280, `WEXITSTATUS` = 5; `echo $?` = 7; `exit(256)` decodes as 0, `exit(300)` as 44;
+  division by zero: killed by signal 8;
+- Task 8: current PPID 21799 -> 1410, original PPID kept, re-parenting counted; race order shows 1410 twice;
+  the synchronized variant shows 21799 first under 15 interleaving seeds; init variant: 1;
+- Task 9: the zombie never executes, the simulated `ps` shows `Z` and `[zombie] <defunct>`, the parent reaps it
+  at t >= 30 s in fewer than 100 steps;
+- Task 10: exec keeps PID 22011 and parent 22010, replaces the image by `/bin/ls`, creates no process, never runs
+  the code after `execl`; a failed exec keeps the original program and its error path runs;
+- 30 seeds of Task 4 give the same lines in at least 4 different orders (each seed reproducible); manual choices
+  that copy the automatic policy reproduce its output; process / instruction / loop / output limits and a fork
+  bomb stop safely; 15 invalid programs are rejected with a line number;
+- step back: for every step of 8 samples the replayed state, output and relationships equal a fresh run; a
+  manual choice after stepping back starts a new branch.
+- GUI self-test "syscall lab": 20 checks (all samples, playback, inspector, manual mode and branches, invalid
+  source, limits, zombie / orphan / exec views, hiding pauses and keeps the state, Live Linux fork demo).
+
 ### 6.8 Sanitizers and GUI smoke test
 - `-DSANITIZE=thread`: all test programs pass (including the real synchronization demos), no ThreadSanitizer report.
 - `-DSANITIZE=address` (address + undefined): all tests pass and the whole GUI `--selftest` exits 0 with no report.
@@ -579,8 +626,24 @@ producer-consumer and monitor 20 of 20 items with equal checksums.
   a 400-byte request fails.
 - MLQ preset: average waiting 3.4 with 2 preemptions; MLFQ preset: P1 (burst 12) demoted twice, completes at 19.
 - Dining philosophers (random order, 150 seeds): the naive order deadlocked in 10 runs, the asymmetric order in none.
-- GUI self-test: 435 checks pass (301 reported before Phase 3); layout report: 0 problems on 24 pages at 10 window sizes and
+- GUI self-test: 435 checks pass (301 reported before Phase 3; 666 after the System Call Laboratory); layout report: 0 problems on 24 pages at 10 window sizes and
   4 scaling factors.
+
+### 7.8 System Call Laboratory results (`ossim_console syscall`, parent-first policy unless noted)
+- Task 1: `Before fork()`, `After fork()`, `After fork()`; 2 processes, 1 fork.
+- Task 2: `Process ID = 20790`, `Process ID = 20791`. Task 3: `Process ID = 21055`, `Parent Process ID = 3152`,
+  `echo $$` -> `3152`.
+- Task 4: parent lines (21140, child 21141), then child lines (21141, parent 21140); 16 instructions.
+  With fork failure: `Process creation failed`, 1 process.
+- Task 5: the child sleeps from t = 0.012 s to 2.012 s (one clock jump); the parent's two lines come last.
+- Task 6 A: 3 children 21474-21476, then `Parent process finished.`; Task 6 B: 4 `Hello from PID` lines (21480-21483).
+- Task 7: `Child exited with status: 5` (encoded 1280); `exit(7)` then `echo $?` -> `7`.
+- Task 8 (child first, subreaper 1410): `Original PPID = 21799`, the prompt, then `New PPID = 1410` at t = 5.008 s.
+- Task 9: `ps aux | grep Z` -> `student 21952 21951 Z 0:00 [zombie] <defunct>`; parent reaps it at t = 30.0 s
+  (the run ends at 30.008 s after 22 steps).
+- Task 10: `ls -l` of the virtual directory (PID 22011 unchanged), then the parent's final line; exec failure:
+  `execl: No such file or directory`, child exit status 1.
+- `fork() && fork() || fork()`: 5 processes; three forks: 8; fork bomb: stopped at the 64-process limit.
 
 ## 8. Limitations
 
@@ -615,6 +678,11 @@ producer-consumer and monitor 20 of 20 items with equal checksums.
   burst. Samples are built-in teaching workloads; `File > Open File...` asks which module a file
   belongs to when its name does not reveal it. The confirmation before a sample replaces the shared
   Storage disk is shown every time (it does not track whether the disk was modified).
+
+- System Call Laboratory: only the documented C subset is accepted (never arbitrary C); one virtual CPU; no
+  signals except SIGFPE / SIGSEGV on faults, no process groups, file descriptors, stdio buffering or argv for the
+  user program; the simplified `ps` lists only the session's processes; the process limit stops the simulation
+  (a real `fork()` would fail with EAGAIN - available separately as the fork-failure option).
 
 ## 9. Conclusion
 

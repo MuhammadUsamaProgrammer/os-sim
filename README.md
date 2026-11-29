@@ -31,7 +31,7 @@ readers-writers and dining-philosophers problems (details: `docs/PHASE3_MODULES.
   utilisation. *Compare all* runs the eight algorithms on the same input, with a table (best values
   in bold green) and a bar chart.
 - **Load Sample (every module):** a prominent accent **Load Sample** button at the top of every
-  module's configuration panel opens that module's built-in samples (180 in total, grouped into
+  module's configuration panel opens that module's built-in samples (208 in total, grouped into
   categories, each with a description, mode and parameters). Loading fills the inputs only; the
   *Browse samples* dialog also offers **Load && Run**. The same catalogue is in
   `File > Load Built-in Sample`; `File > Open File...` imports your own files.
@@ -90,6 +90,16 @@ readers-writers and dining-philosophers problems (details: `docs/PHASE3_MODULES.
     with assumptions, RM-vs-EDF comparison, a fictional mission-control preset.
   - **Scheduling > Multilevel Queues:** MLQ and MLFQ (demotion, preemption by higher queues, priority boost).
   - **Synchronization:** readers-writers (readers' preference) and dining philosophers (deadlock vs asymmetric order).
+- **Processes > System Call Laboratory** (Lab Journal 06, CSL-320): all ten process-management exercises (`fork`,
+  `getpid`, `getppid`, `wait`, `sleep`, `exit` / `WIFEXITED` / `WEXITSTATUS`, orphan, zombie, `execl` / `execvp`) as
+  interactive simulations. An editable C editor (highlighting, line numbers, one execution marker per process) feeds
+  a deterministic educational interpreter for a documented C subset with **virtual processes** (simulated PIDs,
+  nothing is compiled or executed natively). Animated process tree (current parent vs creator, re-parenting, zombies,
+  reaping, exec image replacement), inspector (PID, PPID, original parent, state, line, variables, fork return value,
+  exit / wait status, history), terminal, system call log, timeline, process table, statistics, read-only `ps` /
+  `echo $$` / `echo $?`; parent-first / child-first / round-robin / seeded / manual execution, step backwards, fork
+  failure simulation and bounded limits. 28 built-in samples (every journal program plus labelled extras); the
+  predefined Live Linux fork / wait / exec / zombie / orphan demos are on the same page. Guide: `docs/SYSCALL_LAB.md`.
 - **Export:** `File > Export report...` writes `<name>.txt` and `<name>.csv` with every section.
 - Bad input never crashes the program. It shows a warning dialog instead.
 
@@ -108,7 +118,7 @@ demo and the tests still build.
 ```bash
 mkdir -p build && cd build
 cmake .. && make -j2          # use make -j1 if the VM runs out of memory
-ctest --output-on-failure     # 23 test programs + 2 GUI tests (workspace restart, samples from anywhere)
+ctest --output-on-failure     # 24 test programs + 2 GUI tests (workspace restart, samples from anywhere)
 ./gui/ossim                   # the GUI
 QT_QPA_PLATFORM=offscreen ./gui/ossim --selftest   # automatic GUI smoke test, exit code 0
 QT_QPA_PLATFORM=offscreen ./gui/ossim --sample-report --load-all   # sample inventory, loads every sample
@@ -124,6 +134,8 @@ Console demo (run from the project root so `samples/` is found):
 ./build/apps/ossim_console engine samples/processes_fcfs.csv rr 4 --real   # live thread log + fork/exec demo
 ./build/apps/ossim_console engine samples/processes_ljf_lrtf.csv lrtf      # algorithms: fcfs sjf srtf ljf lrtf rr prio prio-p
 ./build/apps/ossim_console sync --real          # synchronization scenarios, comparison, real pthread demos
+./build/apps/ossim_console syscall              # System Call Laboratory: terminal of every Lab Journal 06 sample
+./build/apps/ossim_console syscall task4 --events --policy=seed=7   # one sample, its system call log, another order
 ./build/apps/ossim_helper zombie                # one Live Linux demo on its own (fork exec wait sleep zombie
                                                 # orphan signal shm msg pipe fifo "threads 4 10"
                                                 # Phase 3: fsdemo jobs "worker 10 16 30")
@@ -160,6 +172,8 @@ os-sim/
 │   ├── jobctl.*         Phase 3: job-control shell model (reuses the IPC pipe)
 │   ├── rtsched.*        Phase 3: RM / EDF real-time scheduling
 │   ├── mlq.*            Phase 3: multilevel queue / feedback queue scheduling
+│   ├── syslab.*         System Call Laboratory: C-subset interpreter, virtual processes, fork/wait/exit/exec
+│   ├── syslab_samples.cpp  Lab Journal 06 programs, virtual directory and virtual programs for exec
 │   ├── workspace.*      Modules menu model: module visibility rules and presets (not an OS algorithm)
 │   └── io_formats.*     sample file loaders/savers
 ├── engine/            pthreads + semaphores + mutex + condvar + pipe (library osengine)
@@ -171,10 +185,11 @@ os-sim/
 ├── apps/ossim_helper.cpp   Live Linux demo helper (single-threaded, launched with QProcess)
 ├── gui/               Qt 6 Widgets application (ossim); SyncTab, SyncViews, SyncBridge = Synchronization tab;
 │                      ModuleManager + WorkspaceUi = Modules menu (docs/WORKSPACE.md);
-│                      SampleRegistry + SampleCatalog + ModuleKit::SampleButton = Load Sample (docs/SAMPLES.md)
+│                      SampleRegistry + SampleCatalog + ModuleKit::SampleButton = Load Sample (docs/SAMPLES.md);
+│                      SyscallLabTab + SyscallViews = Processes > System Call Laboratory (docs/SYSCALL_LAB.md)
 ├── tests/             one test program per module, registered with ctest
 ├── samples/           process CSVs, reference strings, Banker/deadlock matrices, scripted requests
-└── docs/              REPORT.md, VIVA_NOTES.md, PHASE2/3_MODULES.md, WORKSPACE.md, screenshots/
+└── docs/              REPORT.md, VIVA_NOTES.md, PHASE2/3_MODULES.md, WORKSPACE.md, SYSCALL_LAB.md, screenshots/
 ```
 
 ## User guide
@@ -265,6 +280,22 @@ remembered between runs. Details: `docs/WORKSPACE.md`.
 - **Processes > Job Control:** pick a scenario and play it, or type commands (`help`), or use the buttons.
 - **Scheduling > Real-Time / Multilevel Queues:** choose a preset, edit tasks / queues / processes, play the trace,
   compare RM vs EDF.
+
+### Processes > System Call Laboratory (Lab Journal 06)
+1. **Load Sample** (or the *Scenario* box): *Lab Journal 06* holds Tasks 1-10 exactly as printed in the journal;
+   the other categories hold variants (fork failure, race orders, execvp, exec failure) and additional examples.
+2. **Run** animates the run; **Next / Prev** step one instruction; **Run to End**, **Stop**, **Reset**; the slider
+   sets the animation speed only.
+3. Click a process in the tree or the *Process table* to inspect it (PID, PPID, original parent, state, line,
+   variables, fork return value, exit status vs encoded wait status, children, history).
+4. *Execution policy*: parent first, child first, round robin (quantum), seeded interleaving (seed), or **Manual**:
+   choose a Ready process and press *Execute one instruction* (after Prev this starts a new branch).
+5. Edit the program: it is validated while you type (error line in red) and re-run when valid. *Supported C
+   syntax...* lists the subset. *Terminal* holds the shell commands (`./name; echo $?`, `./name &; sleep 1; ps`).
+6. *Fork failure* makes `fork()` return -1 (EAGAIN) without creating a child; *Orphan reaper* chooses PID 1 or
+   the subreaper 1410; *Simulation limits* bound processes, instructions, loop iterations and output.
+7. The *Shell* tab runs `ps`, `ps aux | grep Z`, `echo $$`, `echo $?` on the shown step (read-only). The *Live
+   Linux demo* tab runs predefined real fork / wait / sleep / exec / zombie / orphan demos (never your code).
 
 ### Synchronization tab
 0. Phase 3 added *Readers-writers* and *Dining philosophers* (naive deadlock vs asymmetric order) to the list.

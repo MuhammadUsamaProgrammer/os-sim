@@ -144,6 +144,11 @@ void SyscallEditor::resizeEvent(QResizeEvent* e) {
     gutter_->setGeometry(QRect(cr.left(), cr.top(), gutterWidth(), cr.height()));
 }
 
+void SyscallEditor::changeEvent(QEvent* e) {
+    QPlainTextEdit::changeEvent(e);
+    if (e->type() == QEvent::PaletteChange) hl_->rehighlight();
+}
+
 void SyscallEditor::setMarkers(const std::vector<Marker>& m) {
     markers_ = m;
     refreshSelections();

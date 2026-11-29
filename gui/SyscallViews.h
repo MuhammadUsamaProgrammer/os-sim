@@ -45,6 +45,7 @@ public:
     QSize minimumSizeHint() const override;
 protected:
     void resizeEvent(QResizeEvent* e) override;
+    void changeEvent(QEvent* e) override;        // re-highlight when the theme (palette) changes
 private:
     void refreshSelections();
     QWidget* gutter_;

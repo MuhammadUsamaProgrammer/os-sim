@@ -1783,6 +1783,16 @@ void SysLab::doUser(State& s, int pid, Sink* k) const {
         }
         if (P().state == PState::Zombie) break;
     }
+    // A statement whose only remaining work is discarding a value (e.g. "sleep(2);" after the process
+    // blocked inside the call) is finished now, so waking up does not cost an empty instruction.
+    if (P().alive() && P().image.get() == &prog) {
+        int k = P().pc;
+        while (k < (int)prog.code.size() && prog.code[k].op == Op::Pop) ++k;
+        if (k > P().pc && (k >= (int)prog.code.size() || prog.code[k].op == Op::Stmt)) {
+            for (int i = P().pc; i < k && !P().stack.empty(); ++i) P().stack.pop_back();
+            P().pc = k;
+        }
+    }
     if (P().state != PState::Running && s.current == pid) s.current = -1;
     if (X.significant == 0 && !s.halted) {
         std::string t = "line " + std::to_string(stmtLine) + ": " + sourceLine(prog, stmtLine);

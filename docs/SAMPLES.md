@@ -3,7 +3,7 @@
 Every module and sub-module of OS-Sim has a prominent **Load Sample** button at the top of its
 configuration panel. It opens the samples of *that* module only, grouped into categories. Loading a
 sample fills the inputs (and clears old results); it never starts the simulation unless you choose
-**Load && Run** in the *Browse samples* dialog. 180 samples in 24 modules.
+**Load && Run** in the *Browse samples* dialog. 208 samples in 25 modules (28 of them in Processes > System Call Laboratory: every Lab Journal 06 program plus labelled variants and extra examples, see `docs/SYSCALL_LAB.md`).
 
 ## Load Sample vs Load File
 
@@ -136,6 +136,44 @@ Processes > Job Control [processes.jobs] - 7 sample(s)
     - Ctrl-C, kill and wait  (Simulated shell)
   Special Cases
     - Invalid references are refused  (Simulated shell)
+Processes > System Call Laboratory [processes.syscalls] - 28 sample(s)
+  Lab Journal 06
+    - Task 1: Process creation - fork()  (Simulation (virtual processes) - Task 1)
+    - Task 2: Process identification - getpid()  (Simulation (virtual processes) - Task 2)
+    - Task 3: Parent process ID - getppid() and echo $$  (Simulation (virtual processes) - Task 3)
+    - Task 4: Parent and child - fork() with if / else-if / else  (Simulation (virtual processes) - Task 4)
+    - Task 5: Synchronization - sleep() and wait()  (Simulation (virtual processes) - Task 5)
+    - Task 6 (A): Three children created in a loop  (Simulation (virtual processes) - Task 6)
+    - Task 6 (B): Two consecutive fork() calls  (Simulation (virtual processes) - Task 6)
+    - Task 7: Termination - exit(5), WIFEXITED, WEXITSTATUS  (Simulation (virtual processes) - Task 7)
+    - Task 7 (shell): exit(7) and echo $?  (Simulation (virtual processes) - Task 7)
+    - Task 8: Orphan process (child runs first)  (Simulation (virtual processes) - Task 8)
+    - Task 9: Zombie process and ps  (Simulation (virtual processes) - Task 9)
+    - Task 10: Process image replacement - execl()  (Simulation (virtual processes) - Task 10)
+  Process Identification
+    - Three runs of the same program (PID allocation)  (Simulation (virtual processes) - additional example)
+  Conditional Execution
+    - Simulated fork() failure (Task 4 program)  (Simulation (virtual processes) - additional example)
+    - Task 4 under seeded interleaving (output order varies)  (Simulation (virtual processes) - additional example)
+  Orphan and Zombie Processes
+    - Task 8 race: the parent exits first  (Simulation (virtual processes) - additional example)
+    - Task 8 synchronized (modified: parent sleeps 1 s)  (Simulation (virtual processes) - additional example)
+    - Orphan adopted by init (PID 1)  (Simulation (virtual processes) - additional example)
+  Process Image Replacement
+    - execvp() with an argument vector  (Simulation (virtual processes) - additional example)
+    - exec() failure: the original program continues  (Simulation (virtual processes) - additional example)
+  Waiting and Synchronization
+    - waitpid() for each child in creation order  (Simulation (virtual processes) - additional example)
+  Process Termination
+    - Exit status is only 8 bits: exit(256)  (Simulation (virtual processes) - additional example)
+    - Abnormal termination: division by zero (SIGFPE)  (Simulation (virtual processes) - additional example)
+  Process Creation
+    - Three consecutive fork() calls  (Simulation (virtual processes) - additional example)
+    - fork() inside a bounded loop  (Simulation (virtual processes) - additional example)
+  Advanced Fork Scenarios
+    - Short-circuit: fork() && fork() || fork()  (Simulation (virtual processes) - additional example)
+    - Conditional and nested forks  (Simulation (virtual processes) - additional example)
+    - Independent variables and copy-on-write  (Simulation (virtual processes) - additional example)
 Memory > Page replacement [memory.replacement] - 6 sample(s)
   Course Examples
     - Standard string, FIFO  (FIFO, samples/refstring_standard.txt)

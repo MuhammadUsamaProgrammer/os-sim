@@ -1286,6 +1286,12 @@ int MainWindow::runSelfTest() {
             if (!ok) { ++failedSamples; std::printf("[selftest] syscall sample %s failed\n", s.id.c_str()); }
         }
         stCheck(failedSamples == 0, QString("syscall lab: all %1 samples load, run and show terminal output").arg(syslab::labSamples().size()));
+        if (!qEnvironmentVariable("OSSIM_SHOTS").isEmpty())          // documentation screenshots only
+            for (const char* id : {"task1", "task2", "task3", "task6a", "task6b", "task7", "task7b", "exec-fail", "variables"}) {
+                sl->loadSample(id);
+                sl->runToEnd();
+                shot(this, QString("syscall_%1").arg(QString(id).replace('-', '_')));
+            }
         sl->loadSample("task1");
         sl->runToEnd();
         stCheck(sl->terminalText().count("After fork()") == 2 && sl->terminalText().count("Before fork()") == 1 &&
@@ -1382,6 +1388,13 @@ int MainWindow::runSelfTest() {
         sl->runToEnd();
         stCheck(sl->statistic("Total processes created") == "5" && sl->treeView()->nodeCount() >= 5, "syscall lab: fork() && fork() || fork() makes 5 processes");
         shot(this, "syscall_short_circuit");
+        if (!qEnvironmentVariable("OSSIM_SHOTS").isEmpty()) {
+            setDarkTheme(true);
+            sl->loadSample("task6b");
+            bar->setPosition(bar->length() - 3);
+            shot(this, "syscall_task6b_dark");
+            setDarkTheme(false);
+        }
         // hiding the sub-tab pauses playback and keeps the state
         sl->loadSample("task6a");
         bar->setIntervalMs(60);

@@ -393,6 +393,29 @@ Status: done. Baseline before the change (commit f1adcfb): 0 warnings, ctest 21/
 - Known limits: LJF keys on the burst (course definition); the Storage confirmation appears for every disk-replacing
   sample (modification is not tracked); `Open File...` asks for the importer when the file name does not tell.
 
+## System Call Laboratory (Lab Journal 06)
+- Built: Processes > System Call Laboratory (`processes.syscalls`). `core/syslab.*`: lexer, recursive-descent compiler
+  (documented C subset -> stack bytecode with source lines), multi-process interpreter with virtual processes (fork clones
+  the whole context, wait/waitpid block and reap, exit keeps the encoded status, orphans re-parented to init or the
+  subreaper 1410, exec replaces the image with a generated virtual program), shell / init model (`./p`, `./p &`, echo,
+  `$$`, `$?`, ps, sleep, wait), simulated clock with idle jumps, five execution policies (parent first, child first,
+  round robin, seeded, manual), checkpoint + replay step-back, limits (64 processes, 10 000 instructions, 1 000 loop
+  iterations, 64 KB output, 20 000 events). `core/syslab_samples.cpp`: 28 samples (all 12 journal programs verbatim,
+  labelled variants and additional examples). GUI: `gui/SyscallLabTab.*`, `gui/SyscallViews.*` (editor with
+  highlighting and per-process markers, animated tree, inspector, terminal, system call log, timeline, process table,
+  statistics, read-only ps / echo, Live Linux demos). Console: `ossim_console syscall`.
+- Run: `./build/gui/ossim` -> Processes > System Call Laboratory -> Load Sample; `./build/apps/ossim_console syscall task9 --events`.
+- Tests (clean build `rm -rf build`): 0 warnings; ctest 26/26 (new `test_syslab: 716 checks, 0 failures`); `--selftest`
+  exit 0, 666 PASS lines (20 new "syscall lab" checks; all 208 samples load); `--layout-report 1366x768,1024x768`: 0 problems.
+- Sanitizers: `-DSANITIZE=address` (address + undefined): `test_syslab`, `ossim_console syscall` and the whole GUI
+  `--selftest` (exit 0, 666 PASS) with no report. The model has no threads (TSAN not applicable).
+- Updated counts: self-test module registry 28 -> 29 entries, `workspace_restart.cmake` Processes 2/3 -> 3/4 (one new sub-tab).
+- Docs: `docs/SYSCALL_LAB.md` (coverage matrix, syntax, architecture, semantics, journal screenshot discrepancies),
+  README, REPORT (5.10, 6.7d, 7.8, limitations), VIVA_NOTES Part F, SAMPLES inventory, 16 screenshots in
+  `docs/screenshots/syscall_lab/`.
+- Known limits: C subset only; one virtual CPU; no signals except SIGFPE / SIGSEGV on faults; no stdio buffering,
+  file descriptors or argv; simplified ps; the process limit halts instead of returning EAGAIN.
+
 ## Definition of done
 - [x] Clean build with zero warnings, all tests green.
 - [x] Every number of the project spec Section 6 is asserted in a test and passes.
@@ -407,6 +430,7 @@ Status: done. Baseline before the change (commit f1adcfb): 0 warnings, ctest 21/
 - [x] One git commit per stage.
 - [x] LJF / LRTF in every algorithm list, Compare all (8), engine replay, integrated run; `test_ljf_lrtf` passes.
 - [x] Load Sample in every module page (24), File menu integration, embedded samples; self-test and `gui_samples_anywhere` pass.
+- [x] System Call Laboratory: every Lab Journal 06 task is a sample; `test_syslab`, self-test "syscall lab", layout report and ASan/UBSan pass.
 
 ## Still to do by the student
 - Take the screenshots listed in `docs/screenshots/README.md`.

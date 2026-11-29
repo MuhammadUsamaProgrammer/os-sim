@@ -514,6 +514,24 @@ module's existing loaders (no duplicated workloads), only fill inputs (never run
 stale results; keep `File > Load sample`; no absolute sample paths. Tests: `--selftest` "samples" section, ctest
 `gui_samples_anywhere`, `--sample-report --load-all`.
 
+## 17. System Call Laboratory (implemented)
+
+Specification: the student's System Call Laboratory brief (Lab Journal 06, CSL-320: fork, getpid, getppid, wait,
+sleep, exit / WIFEXITED / WEXITSTATUS, orphan, zombie, exec). Documentation: `docs/SYSCALL_LAB.md` (coverage
+matrix, supported C subset, interpreter architecture, semantics, screenshot discrepancies of the journal).
+Files: `core/syslab.*` (lexer, compiler to stack bytecode, multi-process interpreter, shell / init model, simulated
+clock, checkpoint + replay step-back, limits), `core/syslab_samples.cpp` (journal programs verbatim, labelled extra
+examples, virtual directory and virtual programs for exec), `gui/SyscallLabTab.*`, `gui/SyscallViews.*`; console
+`ossim_console syscall`. Navigation: Processes > System Call Laboratory, ModuleManager id `processes.syscalls`,
+samples registered in `registerSamples()` (scenario box loads through the registry).
+Rules: the model stays pure and deterministic (no threads, no Qt, no host calls); simulated PIDs are never presented
+as host PIDs; editor code is NEVER compiled or executed natively (Live Linux demos only run predefined
+`ossim_helper` programs); fork() clones the whole execution context; a Waiting / Sleeping / Zombie / Reaped process
+never executes instructions; exec keeps PID and parent and never creates a process; sleep uses simulated time with
+clock jumps (never block the GUI); every limit (processes, instructions, loop iterations, output, events) halts
+safely with a message; journal programs stay verbatim (modified variants are labelled). Tests: `test_syslab`, the
+self-test section "syscall lab"; module counts in the self-test (29) and `workspace_restart.cmake` (Processes 4).
+
 ## 8. Definition of done
 
 - [ ] `rm -rf build && mkdir build && cd build && cmake .. && make -j2 && ctest --output-on-failure` passes with **zero warnings** (`-Wall -Wextra`) and all tests green.
@@ -533,6 +551,8 @@ stale results; keep `File > Load sample`; no absolute sample paths. Tests: `--se
 - [ ] LJF / LRTF: `test_ljf_lrtf` passes; both appear in every algorithm list, Compare all (8), the engine replay,
       the integrated run and the process lifecycle.
 - [ ] Load Sample: every module page has the button; `--selftest` "samples" section and `gui_samples_anywhere` pass.
+- [ ] System Call Laboratory: every Lab Journal 06 task is a built-in sample, `test_syslab` and the self-test section
+      "syscall lab" pass, `--layout-report` shows 0 problems, ASan/UBSan clean, `docs/SYSCALL_LAB.md` is accurate.
 
 ---
 
