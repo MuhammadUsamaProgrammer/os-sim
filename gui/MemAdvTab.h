@@ -47,7 +47,7 @@ public:
     PlaybackBar* demandBar() const { return dpBar_; }
     QString reportText() const;
     QString csvSection() const;
-    class HeapLabPage* heapLab() const { return heap_; }   // Phase 3: Heap Laboratory
+    class HeapLabPage* heapLab() const { return heap_; }   // Heap Allocation (id memory.heap)
 signals:
     void logMessage(const QString& line);
 private:

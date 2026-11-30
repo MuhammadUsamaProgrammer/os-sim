@@ -31,7 +31,7 @@ readers-writers and dining-philosophers problems (details: `docs/PHASE3_MODULES.
   utilisation. *Compare all* runs the eight algorithms on the same input, with a table (best values
   in bold green) and a bar chart.
 - **Load Sample (every module):** a prominent accent **Load Sample** button at the top of every
-  module's configuration panel opens that module's built-in samples (165 in total, grouped into
+  module's configuration panel opens that module's built-in samples (162 in total, grouped into
   categories, each with a description, mode and parameters). Loading fills the inputs only; the
   *Browse samples* dialog also offers **Load && Run**. The same catalogue is in
   `File > Load Built-in Sample`; `File > Open File...` imports your own files.
@@ -82,8 +82,10 @@ readers-writers and dining-philosophers problems (details: `docs/PHASE3_MODULES.
     including folder search permission), *File Allocation* (contiguous / linked / indexed allocation animated block by
     block, Compare Algorithms), *File Recovery* (three scenarios: fully, partially, not recoverable, with a byte-exact
     recovery percentage).
-  - **Memory > Heap Laboratory:** malloc / calloc / realloc / free over a bounded byte arena with real in-arena headers,
-    First / Best / Worst Fit, splitting and coalescing, a buddy allocator, double-free / bounds / leak detection.
+  - **Memory > Heap Allocation:** an animated heap simulator: Allocate (malloc), Zero-initialized Allocate (calloc),
+    Resize (realloc) and Free on readable blocks A1, A2, ...; the search for a free block, First / Best / Worst Fit,
+    splitting, coalescing, realloc moves and the buddy system (split and merge with a buddy tree) are animated from the
+    real allocator's trace over a bounded simulated heap (real in-heap headers, integrity check, potential leaks).
   - **Processes > System Monitor** (Live System): CPU (total and per core), memory, disk I/O, sortable process table and
     tree, alerts with debounce, sampled on a worker thread from `/proc` (Windows API backend compiled on Windows only,
     unverified); an owned demo worker can be suspended / resumed / stopped. Host processes are read-only.
@@ -281,8 +283,9 @@ remembered between runs. Details: `docs/WORKSPACE.md`.
   bits, choose who checks (owner, group member, other user). *File Allocation* - choose the algorithm and the file
   size, press Run (or Compare Algorithms). *File Recovery* - click a scenario and press Run; Restore writes the
   recovered data into /recovered on the simulation disk.
-- **Memory > Heap Laboratory:** choose allocator, fit, arena and alignment; load a preset or write a script
-  (`a = malloc 100; free a`); apply manual operations (after Prev they start a new branch); click blocks in the map.
+- **Memory > Heap Allocation:** choose the allocator (Free List with a fit policy, or Buddy System) and the heap size,
+  or Load Sample and press Run. Manual use: enter a size and press Allocate; click an allocated block to select it, then
+  Resize or Free it. Prev / Next step through the operations (an operation after Prev starts a new branch).
 - **Processes > System Monitor:** sampling starts when the page is shown (Start / Pause / Stop); filter, sort, use the
   tree; the demo worker box starts a bounded worker that can be suspended, resumed, stopped or killed (confirmation).
 - **Processes > Job Control:** pick a scenario and play it, or type commands (`help`), or use the buttons.

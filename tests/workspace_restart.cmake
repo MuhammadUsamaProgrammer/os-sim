@@ -30,7 +30,7 @@ run(2 out --workspace-set "memory.heap=0,processes=0,processes.monitor=0,storage
 expect("${out}" "refused storage.recovery=0")
 # 2. restart: the workspace comes back, including child choices of the hidden parent
 run(0 out --workspace-report)
-expect("${out}" "[ ] Heap Laboratory")
+expect("${out}" "[ ] Heap Allocation")
 expect("${out}" "[ ] Processes (3/4 shown)")
 expect("${out}" "[x] Process Lifecycle (parent hidden)")
 expect("${out}" "[ ] System Monitor")

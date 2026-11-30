@@ -17,6 +17,7 @@
 #include <QListWidget>
 #include <QString>
 #include <QWidget>
+#include <functional>
 
 class QLabel; class QPushButton; class QSlider; class QTimer; class QBoxLayout;
 
@@ -46,6 +47,11 @@ public:
     int animMs() const;
     QSize minimumSizeHint() const override;       // the two-row minimum, so it never forces width
     void setStopVisible(bool on);                  // pages with a minimal control set hide Stop (default: shown)
+    // Optional relative duration of each step (default 1 for every step): automatic playback stays on
+    // step p for intervalMs() * weight(p) before moving on, so a step with a multi-phase animation
+    // has time to finish. Only wall-clock timing changes, never the steps themselves.
+    void setStepWeight(std::function<double(int pos)> weight) { weight_ = std::move(weight); }
+    int stepMs(int pos) const;                     // how long step pos is shown during playback
 
 public slots:
     void run();
@@ -71,6 +77,7 @@ private:
     int length_ = 0, pos_ = 0;
     bool paused_ = false, lastPlaying_ = false;
     QTimer* timer_;
+    std::function<double(int)> weight_;
     QPushButton *run_, *pause_, *prev_, *next_, *stop_, *reset_;
     QSlider *scrub_, *speed_;
     QLabel *stepLabel_, *speedLabel_;

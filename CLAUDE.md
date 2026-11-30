@@ -564,6 +564,19 @@ Compare Mechanisms, Live Linux Demo (bottom page, NativeRunner) and Run / Pause-
 hidden); no size, capacity, offset, length, peer, non-blocking or operation controls; every packet comes from
 `ipcFrames()`; the comparison shows model counts, never invented times. Tests: `test_ipcanim`, self-test IPC section.
 
+## 21. Heap Allocation simplified (implemented)
+
+Documentation: `docs/PHASE3_MODULES.md` (section 4, "The simplified page"). Files: `core/heapanim.*` (pure: graphical
+operations `HeapAction`, `runHeapActions()` sessions with a full snapshot per step, `heapPhases()` derives every
+animation phase from the allocator's structured trace `HeapResult::trace`, `heapStats()`, `heapSamples()`),
+`gui/HeapLab.*` (`HeapMapView`, `HeapUsageBar`, `HeapLabPage`), `tests/test_heapanim.cpp`. Rules: keep the allocator
+behaviour in `core/heap.*` and `test_heap` unchanged (the trace only records what happens); the Memory sub-tab is
+"Heap Allocation" with the same id `memory.heap`; the page offers only Allocator (Free List / Buddy System), Fit policy
+(Free List only), Heap size, Load Sample (exactly five samples), Allocate / Zero-initialized allocate / Resize / Free
+on the selected block, Clear heap and Run / Pause-Resume / Prev / Next / Reset / speed (Stop hidden); no script,
+alignment, zoom, hex dump or header values in the GUI; the last animation phase must equal the allocator's blocks;
+outstanding allocations are "potential leaks". Tests: `test_heap`, `test_heapanim`, self-test heap section.
+
 ## 8. Definition of done
 
 - [ ] `rm -rf build && mkdir build && cd build && cmake .. && make -j2 && ctest --output-on-failure` passes with **zero warnings** (`-Wall -Wextra`) and all tests green.
@@ -591,6 +604,9 @@ hidden); no size, capacity, offset, length, peer, non-blocking or operation cont
       the self-test I/O section pass, `--layout-report` shows 0 problems.
 - [ ] IPC: three mechanisms (+ subtypes) animated from the engine, six samples, Compare Mechanisms, Live Linux demos;
       `test_ipc`, `test_ipcanim` and the self-test IPC section pass, `--layout-report` shows 0 problems.
+- [ ] Heap Allocation: malloc / calloc / realloc / free animated from the allocator's trace (free list with three fit
+      policies, buddy system with tree), five samples; `test_heap`, `test_heapanim` and the self-test heap section pass,
+      `--layout-report` shows 0 problems.
 
 ---
 

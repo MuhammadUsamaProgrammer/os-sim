@@ -313,18 +313,15 @@ void MainWindow::registerSamples() {
             reg(B(mp.id, QString("preset-%1").arg(i), n, list[i].second).cat(c).mode(mp.mode).load([load, i] { return load(i); }));
         }
     }
-    // ---------------------------------------------------------------- Memory > Heap Laboratory
+    // ---------------------------------------------------------------- Memory > Heap Allocation (five samples)
     {
-        std::vector<HeapPreset> v = heapPresets();
+        std::vector<HeapSample> v = heapSamples();
         for (int i = 0; i < (int)v.size(); ++i) {
-            QString n = q(v[i].name);
-            const char* c = i == 0 ? kBasic : (n.startsWith("Errors") || n.startsWith("Corruption")) ? kSpecial
-                          : n.startsWith("Buddy") ? kAlgo : kAdv;
-            reg(B("memory.heap", QString("preset-%1").arg(i), n, q(v[i].description)).cat(c)
-                    .mode(QString("%1%2").arg(heapFamilyName(v[i].cfg.family))
-                              .arg(v[i].cfg.family == HeapFamily::FreeList ? QString(", ") + fitAlgoName(v[i].cfg.fit) : QString()))
-                    .params(QString("%1 B heap, alignment %2").arg(v[i].cfg.capacity).arg(v[i].cfg.alignment))
-                    .load([this, i] { return memArea_->heapLab() ? memArea_->heapLab()->loadPreset(i) : false; }));
+            const char* c = i == 0 ? kBasic : v[i].cfg.family == HeapFamily::Buddy ? kAlgo : kAdv;
+            reg(B("memory.heap", q(v[i].id), q(v[i].name), q(v[i].description)).cat(c)
+                    .mode(v[i].cfg.family == HeapFamily::Buddy ? QString("Buddy System") : QString("Free List, %1").arg(fitAlgoName(v[i].cfg.fit)))
+                    .params(QString("%1 B heap, %2 operations").arg(v[i].cfg.capacity).arg(v[i].actions.size()))
+                    .load([this, i] { return memArea_->heapLab() ? memArea_->heapLab()->loadSample(i) : false; }));
         }
     }
 
@@ -709,7 +706,7 @@ void MainWindow::sampleScreenshots() {
         dlg.show();
         sShot(&dlg, "samples_dialog_disk");
     }
-    for (const char* id : {"disk/textbook-look", "memory.heap/preset-6", "storage.explorer/sample-files", "synchronization/algo8-0", "processes.lifecycle/preset-0"}) {
+    for (const char* id : {"disk/textbook-look", "memory.heap/buddy", "storage.explorer/sample-files", "synchronization/algo8-0", "processes.lifecycle/preset-0"}) {
         samples_->load(id);
         showTab(modules_->page(samples_->find(id)->module));
         sShot(this, QString("samples_button_%1").arg(QString(samples_->find(id)->module).replace('.', '_')));
@@ -854,20 +851,20 @@ int MainWindow::runSampleSelfTest() {
            && loadSample(ui::samplesDir() + "/deadlock_rag_cycle.txt"), "File > Load sample: the new sample files load");
     sCheck(importFile(ui::samplesDir() + "/processes_ljf_ties.csv") && !importFile(ui::samplesDir() + "/virtual_disk_sample.osvfs", "nonsense"),
            "Open File import path (external files) still works");
-    sCheck(loadSampleFromMenu("memory.heap/preset-6") && modules_->currentId() == "memory.heap", "a File-menu sample navigates to its module");
+    sCheck(loadSampleFromMenu("memory.heap/buddy") && modules_->currentId() == "memory.heap", "a File-menu sample navigates to its module");
 
     // 6. Module Visibility Manager: hidden modules keep their samples; loading never changes visibility
     modules_->setVisible("memory.heap", false);
-    sCheck(!samples_->forModule("memory.heap").empty() && samples_->load("memory.heap/preset-0") && !modules_->isVisible("memory.heap"),
+    sCheck(!samples_->forModule("memory.heap").empty() && samples_->load("memory.heap/basic") && !modules_->isVisible("memory.heap"),
            "hidden module keeps its samples; loading does not change the workspace");
-    sCheck(loadSampleFromMenu("memory.heap/preset-1") && !modules_->isVisible("memory.heap"),
+    sCheck(loadSampleFromMenu("memory.heap/fragmentation") && !modules_->isVisible("memory.heap"),
            "File-menu sample for a hidden module loads, the workspace is unchanged (no prompt in the self-test)");
     modules_->setVisible("memory.heap", true);
     showTab(modules_->page("memory.heap"));
     QApplication::processEvents();
     SampleButton* hb = nullptr;
     for (SampleButton* c : modules_->page("memory.heap")->findChildren<SampleButton*>()) hb = c;
-    sCheck(hb && hb->isVisible() && hb->currentText().contains(samples_->find("memory.heap/preset-1")->name),
+    sCheck(hb && hb->isVisible() && hb->currentText().contains(samples_->find("memory.heap/fragmentation")->name),
            "restored module shows its Load Sample button and the loaded sample name");
     modules_->resetToDefaults();
 

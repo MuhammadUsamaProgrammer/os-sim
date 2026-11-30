@@ -78,11 +78,12 @@ PlaybackBar::PlaybackBar(QWidget* parent) : QWidget(parent) {
     connect(stop_, &QPushButton::clicked, this, &PlaybackBar::stop);
     connect(reset_, &QPushButton::clicked, this, [this] { timer_->stop(); paused_ = false; emit resetRequested(); });
     connect(scrub_, &QSlider::valueChanged, this, [this](int v) { if (v != pos_) go(v, v == pos_ + 1); });
-    connect(speed_, &QSlider::valueChanged, this, [this](int v) { timer_->setInterval(v); updateUi(); });
+    connect(speed_, &QSlider::valueChanged, this, [this](int v) { timer_->setInterval(weight_ ? stepMs(pos_) : v); updateUi(); });
     connect(timer_, &QTimer::timeout, this, [this] {
         if (pos_ >= length_) { timer_->stop(); updateUi(); emit finished(); return; }
         go(pos_ + 1, true);
         if (pos_ >= length_) { timer_->stop(); updateUi(); emit finished(); }
+        else if (weight_) timer_->setInterval(stepMs(pos_));
     });
     timer_->setInterval(speed_->value());
     updateUi();
@@ -119,6 +120,10 @@ bool PlaybackBar::playing() const { return timer_->isActive(); }
 int PlaybackBar::intervalMs() const { return speed_->value(); }
 void PlaybackBar::setIntervalMs(int ms) { speed_->setValue(ms); }
 int PlaybackBar::animMs() const { return std::min(600, intervalMs() * 4 / 5); }
+int PlaybackBar::stepMs(int pos) const {
+    double w = weight_ ? weight_(pos) : 1.0;
+    return std::max(intervalMs(), (int)(intervalMs() * std::max(1.0, w)));
+}
 
 void PlaybackBar::go(int pos, bool forward) {
     pos_ = std::clamp(pos, 0, length_);
@@ -133,6 +138,7 @@ void PlaybackBar::run() {
     if (length_ == 0) return;
     if (pos_ >= length_) go(0, false);
     paused_ = false;
+    if (weight_) timer_->setInterval(intervalMs());   // the current step is already on screen
     timer_->start();
     updateUi();
 }

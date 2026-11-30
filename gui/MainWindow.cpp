@@ -17,6 +17,7 @@
 #include <QScreen>
 #include <QSplitterHandle>
 #include <QMouseEvent>
+#include <QPushButton>
 #include <QScrollBar>
 #include <QSettings>
 #include <QToolButton>
@@ -1671,39 +1672,139 @@ int MainWindow::runSelfTest() {
         sm->setIntervalMs(1000);
     }
 
-    // ---- Phase 3: Memory > Heap Laboratory (bounded arena allocator)
+    // ---- Memory > Heap Allocation (animated heap simulator over the bounded allocator of core/heap.h)
     {
         HeapLabPage* hl = memArea_->heapLab();
         showTab(hl);
-        bool all = true;
-        for (int i = 0; i < (int)heapPresets().size(); ++i) all = hl->loadPreset(i) && all;
-        stCheck(all, "heap lab: all presets load and replay");
-        hl->loadPreset(1);
+        QApplication::processEvents();
+        int oldInterval = hl->playback()->intervalMs();
+        hl->playback()->setIntervalMs(60);
+        auto settle = [&] { waitFor([&] { return !hl->view()->animating(); }, 5000); };
+        bool all = heapSamples().size() == 5;
+        for (int i = 0; i < (int)heapSamples().size(); ++i)
+            all = hl->loadSample(i) && hl->playback()->position() == 0 && hl->playback()->length() == (int)heapSamples()[i].actions.size() && all;
+        stCheck(all, "heap: five samples load at the empty heap (step 0, press Run)");
+        hl->loadSample(1);
+        std::vector<uint8_t> ar = hl->session().steps.back().arena;
+        hl->loadSample(3);
+        hl->loadSample(1);
+        stCheck(hl->session().steps.back().arena == ar && hl->sampleIndex() == 1, "heap: repeated sample loading gives the same session");
+        // fit policies (splitting sample, step 10 = malloc(70)): first hole / exact 96 B hole / tail
+        hl->loadSample(2);
+        hl->playback()->setPosition(10);
         int offs[3];
-        for (int a = 0; a < 3; ++a) { hl->setFit((FitAlgo)a); offs[a] = hl->session().steps.back().result.offset; }
-        stCheck(offs[0] == 16 && offs[1] == 352 && offs[2] == 720, QString("heap lab: first / best / worst fit choose @%1 / @%2 / @%3").arg(offs[0]).arg(offs[1]).arg(offs[2]));
-        hl->loadPreset(2);
-        const HeapStep& fs = hl->session().steps.back();
-        stCheck(!fs.result.ok && fs.metrics.freeBytes == 768 && fs.metrics.largestFree == 320, "heap lab: fragmentation preset - 768 B free, request fails");
-        hl->loadPreset(0);
-        int before = (int)hl->session().steps.size();
-        stCheck(hl->applyOp("q = malloc 40") && (int)hl->session().steps.size() == before + 1, "heap lab: manual malloc appended");
-        stCheck(hl->applyOp("write q 0 OS-Sim") && hl->applyOp("read q 0 6") && hl->session().steps.back().result.data == "OS-Sim", "heap lab: write + read payload");
-        stCheck(!hl->applyOp("write q 38 overflow!"), "heap lab: out-of-bounds write refused");
-        hl->playback()->setPosition(3);
-        stCheck(hl->applyOp("z = calloc 2 8") && (int)hl->session().steps.size() == 5, "heap lab: operation after Previous starts a new branch");
-        stCheck(hl->undo() && (int)hl->session().steps.size() == 4, "heap lab: undo");
+        for (int a = 0; a < 3; ++a) { hl->setFit((FitAlgo)a); offs[a] = hl->session().steps[10].result.offset - hl->session().header; }
+        stCheck(offs[0] == 0 && offs[1] == 336 && offs[2] == 704 && hl->playback()->position() == 10,
+                QString("heap: First / Best / Worst Fit choose @%1 / @%2 / @%3, the step is kept").arg(offs[0]).arg(offs[1]).arg(offs[2]));
+        hl->setFit(FitAlgo::Best);                     // screenshot: Best Fit has chosen the exact hole, other candidates yellow
+        hl->playback()->setPosition(9);
+        hl->playback()->setIntervalMs(1500);
+        hl->playback()->next();
+        waitFor([&] { return hl->view()->phase() && hl->view()->phase()->kind == HeapPhaseKind::Choose; }, 10000);
+        hl->view()->setFrozen(true);
+        stCheck(hl->view()->phase()->kind == HeapPhaseKind::Choose && hl->explanationText().contains("Best Fit takes the smallest suitable block"),
+                "heap: the animation shows the fit policy's choice with its explanation");
+        shot(this, "heap_best_fit");
+        hl->view()->finish();
+        hl->playback()->setIntervalMs(60);
+        hl->setFit(FitAlgo::First);
+        stCheck(hl->fitRowWidget()->isVisibleTo(hl), "heap: fit policy shown for the free list");
         hl->setFamily(HeapFamily::Buddy);
-        stCheck(hl->session().cfg.family == HeapFamily::Buddy && hl->session().steps.back().integrity.empty(), "heap lab: family change resets and replays (buddy)");
-        hl->loadPreset(6);
+        stCheck(!hl->fitRowWidget()->isVisibleTo(hl) && hl->session().cfg.family == HeapFamily::Buddy, "heap: fit policy hidden for the buddy system");
+        hl->setFamily(HeapFamily::FreeList);
+        // manual operations
+        hl->clearHeap();
+        stCheck(hl->session().steps.size() == 1 && !hl->resizeButton()->isEnabled() && !hl->freeButton()->isEnabled(),
+                "heap: empty heap - Resize / Free disabled without an allocated selection");
+        stCheck(hl->allocate(100) && hl->selectedId() == 1 && hl->resizeButton()->isEnabled() && hl->freeButton()->isEnabled(),
+                "heap: Allocate creates A1 and selects it");
+        stCheck(hl->view()->animating() && hl->view()->phaseCount() >= 5, "heap: malloc is animated (request, search, select, split, allocate)");
+        settle();
+        stCheck(hl->view()->phaseIndex() == hl->view()->phaseCount() - 1 && heapVisEqual(hl->view()->phase()->blocks, hl->current()->blocks),
+                "heap: the animation ends in the allocator's real state");
+        stCheck(hl->allocate(200) && hl->zeroAllocate(4, 16) && hl->selectedId() == 3, "heap: A2 (malloc) and A3 (calloc) allocated");
+        settle();
+        const HeapSimStep& z = hl->session().steps.back();
+        bool zero = true;
+        for (int k = 0; k < 64; ++k) zero = zero && z.arena[z.result.offset + k] == 0;
+        stCheck(zero && hl->inspectorText().contains("zero-filled"), "heap: calloc zero-fills the payload and the inspector says so");
+        // click A2 in the map
+        int a2 = -1;
+        for (const HeapBlock& b : hl->current()->blocks) if (!b.free && b.handle == 2) a2 = b.offset;
+        QRectF r = hl->view()->blockRect(a2);
+        QMouseEvent press(QEvent::MouseButtonPress, r.center(), hl->view()->mapToGlobal(r.center()), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(hl->view(), &press);
+        stCheck(hl->selectedId() == 2 && hl->inspectorText().contains("Requested size: 200 B") && hl->inspectorText().contains("not initialised"),
+                "heap: clicking a block selects it; the inspector shows A2");
+        stCheck(hl->resizeSelected(300) && hl->session().steps.back().outcome == "moved" && hl->selectedId() == 2, "heap: realloc moves A2 (the selection follows it)");
+        settle();
+        std::vector<HeapBlock> keep = hl->current()->blocks;
+        stCheck(!hl->resizeSelected(4000) && hl->current()->blocks.size() == keep.size() && hl->warningText().contains("Resize failed"),
+                "heap: a failed realloc keeps the original allocation and warns");
+        settle();
+        stCheck(hl->freeSelected() && !hl->freeButton()->isEnabled() && !hl->resizeButton()->isEnabled(), "heap: Free releases A2; Resize / Free disabled again");
+        settle();
+        stCheck(!hl->allocate(4000) && hl->warningText().contains("Allocation failed") && hl->session().steps.back().blocks.size() == hl->session().steps[hl->session().steps.size() - 2].blocks.size(),
+                "heap: an impossible allocation fails, the heap is unchanged");
+        settle();
+        stCheck(hl->view()->phase()->title == "Failed", "heap: the failure is shown in red (no allocation animated)");
+        // Previous restores the exact snapshot; a new operation after Previous starts a branch
+        int len = hl->playback()->length();
+        hl->playback()->prev();
+        hl->playback()->prev();
+        stCheck(hl->playback()->position() == len - 2 && heapVisEqual(hl->view()->phase()->blocks, hl->session().steps[len - 2].blocks)
+                    && hl->statsText().contains(QString("Free memory: %1 B").arg(hl->session().steps[len - 2].metrics.freeBytes)),
+                "heap: Prev restores the exact earlier heap and statistics");
         hl->playback()->setPosition(2);
+        stCheck(hl->allocate(50) && hl->session().steps.size() == 4, "heap: an operation after Prev starts a new branch");
+        settle();
+        bool acc = true;
+        for (const HeapSimStep& st : hl->session().steps) {
+            HeapStats t = heapStats(st, hl->session().cfg.capacity);
+            acc = acc && t.payload + t.headers + t.padding == t.occupied && t.occupied + t.freeBytes == t.total;
+        }
+        stCheck(acc, "heap: statistics add up (payload + headers + padding + free = heap size)");
+        // speed never changes results; slower speed = longer steps
+        HeapSimSession before = hl->session();
+        int fast = hl->playback()->stepMs(1);
+        hl->playback()->setIntervalMs(1500);
+        stCheck(hl->playback()->stepMs(1) > fast && hl->session().steps.back().arena == before.steps.back().arena, "heap: speed changes only the timing");
+        hl->playback()->setIntervalMs(60);
+        // a whole sample played with Run (buddy: split and merge back to one block)
+        hl->loadSample(4);
+        hl->playback()->run();
+        waitFor([&] { return hl->playback()->position() == hl->playback()->length() && !hl->view()->animating(); }, 20000);
+        const HeapSimStep* last = hl->current();
+        stCheck(last && last->blocks.size() == 1 && last->blocks[0].free && last->blocks[0].size == 1024 && hl->view()->phase()->kind == HeapPhaseKind::Done,
+                "heap: Run plays the buddy sample to the end (merged back to 1024 B)");
+        hl->playback()->setPosition(1);
+        stCheck(heapVisEqual(hl->view()->phase()->blocks, hl->current()->blocks) && hl->current()->blocks.size() == 5, "heap: buddy step 1 shows 64 + 64 + 128 + 256 + 512");
         shot(this, "heap_buddy");
-        hl->loadPreset(7);
-        stCheck(!hl->session().steps[4].integrity.empty() && !hl->session().steps.back().result.ok, "heap lab: modelled corruption detected, heap refuses further use");
-        hl->loadPreset(3);
-        hl->playback()->setPosition(6);
+        // larger heap: wrapped rows, each block labelled once
+        hl->clearHeap();
+        hl->setCapacity(4096);
+        hl->allocate(16);
+        settle();
+        hl->view()->grab();
+        int bigFree = -1;
+        for (const HeapBlock& b : hl->current()->blocks) if (b.free) bigFree = b.offset;
+        stCheck(hl->view()->rows() > 1 && hl->view()->labelCount(bigFree) == 1, QString("heap: 4096 B heap wraps into %1 rows, the free block is labelled once").arg(hl->view()->rows()));
+        hl->setCapacity(1024);
+        // realloc sample screenshot (copy phase) and the dark theme
+        hl->loadSample(3);
+        hl->playback()->setPosition(5);
         shot(this, "heap_realloc");
-        hl->loadPreset(0);
+        setDarkTheme(true);
+        hl->loadSample(0);
+        hl->playback()->setPosition(7);
+        shot(this, "heap_dark");
+        stCheck(hl->warningText().contains("potential leaks"), "heap: outstanding allocations are reported as potential leaks");
+        setDarkTheme(false);
+        hl->loadSample(0);
+        hl->playback()->setPosition(5);
+        shot(this, "heap_basic");
+        hl->playback()->setIntervalMs(oldInterval);
+        hl->loadSample(0);
     }
 
     // ---- Storage & Files: File Management, File Permissions, File Allocation, File Recovery
@@ -1855,7 +1956,7 @@ int MainWindow::runSelfTest() {
                                 {memArea_, 1, "Memory > Allocation"}, {memArea_, 2, "Memory > Paging"}, {memArea_, 4, "Memory > Demand paging"},
                                 {dead_, -1, "Deadlock"}, {sync_, -1, "Synchronization"}, {threads_, -1, "Threads"}, {ipc_, -1, "IPC"},
                                 {io_, -1, "I/O"}, {disk_, -1, "Disk"},
-                                {memArea_->heapLab(), -1, "Memory > Heap Laboratory"}, {sysmon_, -1, "Processes > System Monitor"},
+                                {memArea_->heapLab(), -1, "Memory > Heap Allocation"}, {sysmon_, -1, "Processes > System Monitor"},
                                 {jobs_, -1, "Processes > Job Control"}, {syscalls_, -1, "Processes > System Call Laboratory"},
                                 {storage_->explorer(), -1, "Storage > File Management"}, {storage_->access(), -1, "Storage > File Permissions"},
                                 {storage_->blocks(), -1, "Storage > File Allocation"}, {storage_->recovery(), -1, "Storage > File Recovery"}};
@@ -2154,7 +2255,7 @@ int MainWindow::runWorkspaceSelfTest() {
     db->stop();
     // parent hidden: children are paused too (heap laboratory, real-time scheduling)
     HeapLabPage* hl = memArea_->heapLab();
-    hl->loadPreset(0);
+    hl->loadSample(0);
     hl->playback()->setPosition(2);
     hl->playback()->run();
     rt_->loadPreset(0);
@@ -2347,7 +2448,7 @@ int MainWindow::runWorkspaceSelfTest() {
     dt->setFilter("heap");
     int shownItems = 0;
     for (QTreeWidgetItemIterator it(dt->tree()); *it; ++it) if (!(*it)->isHidden()) ++shownItems;
-    stCheck(shownItems == 2 && !dt->itemFor("memory.heap")->isHidden(), "modules: search 'heap' lists Memory > Heap Laboratory");
+    stCheck(shownItems == 2 && !dt->itemFor("memory.heap")->isHidden(), "modules: search 'heap' lists Memory > Heap Allocation");
     dt->setFilter("");
     stCheck(dt->clickCheck("memory.heap") && !M->isVisible("memory.heap") && menuTree_->itemFor("memory.heap")->checkState(0) == Qt::Unchecked,
             "modules: dialog change applies immediately (menu tree follows)");

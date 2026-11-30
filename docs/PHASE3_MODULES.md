@@ -14,7 +14,7 @@ the first sub-tab and is unchanged.
 |---|---|
 | Scheduling | CPU Scheduling (original), **Multilevel Queues**, **Real-Time Scheduling** |
 | Processes | Process Lifecycle (original Phase 2 page), **System Monitor**, **Job Control** |
-| Memory | Page replacement, Allocation & Fragmentation, Paging & Address Translation, Segmentation, Demand Paging, Swapping, Thrashing, **Heap Laboratory** |
+| Memory | Page replacement, Allocation & Fragmentation, Paging & Address Translation, Segmentation, Demand Paging, Swapping, Thrashing, **Heap Allocation** (originally Heap Laboratory) |
 | Deadlock | unchanged (RAG, Banker's safety / request, detection, recovery already present) |
 | Synchronization | unchanged page, algorithm list extended with **Readers-writers** and **Dining philosophers** |
 | Threads, IPC, I/O, Disk | unchanged |
@@ -32,7 +32,7 @@ Badges: **Simulation** (deterministic model), **Live System** (System Monitor: r
 | View | Core model (pure C++17) | GUI | Live part | Tests |
 |---|---|---|---|---|
 | File Explorer, Access Control, Block Allocation, Recovery Lab | `core/vfs.*` (one `VirtualFs`) | `gui/StorageTab.*`, `gui/StorageViews.*` | `ossim_helper fsdemo` (private temp dir) | `test_vfs` (214), `test_native` |
-| Heap Laboratory | `core/heap.*` | `gui/HeapLab.*` | - | `test_heap` (107) |
+| Heap Allocation | `core/heap.*` (allocator), `core/heapanim.*` (operations, sessions, animation) | `gui/HeapLab.*` | - | `test_heap` (107), `test_heapanim` (1367) |
 | System Monitor | `core/sysmon.*` (parsers, deltas, alerts, history) | `gui/SysMonTab.*` | `engine/sysmon_native.*` (Linux /proc, Windows API), `ossim_helper worker` | `test_sysmon` (59) |
 | Job Control | `core/jobctl.*` (reuses `IpcSim` pipe) | `gui/JobControlTab.*` | `ossim_helper jobs` | `test_jobctl` (98), `test_native` |
 | Real-Time Scheduling | `core/rtsched.*` | `gui/RtSchedTab.*` | - | `test_rtsched` (79) |
@@ -91,9 +91,9 @@ loaded with *Load image...*; `test_vfs` loads and checks it.
 performs real open / write / lseek / read / fstat / link / readdir / unlink-while-open / close / rmdir, then removes
 everything (test_native checks that the directory is gone).
 
-## 4. Memory > Heap Laboratory
+## 4. Memory > Heap Allocation
 
-Application-level allocation, not the OS-level pages of the Memory area. The arena is a bounded
+The allocator (engine, unchanged behaviour; `test_heap` unchanged). Application-level allocation, not the OS-level pages of the Memory area. The arena is a bounded
 `std::vector<uint8_t>` (128..8192 bytes); every header is stored in it (size, requested, magic, link/handle, 16 bytes
 rounded up to the alignment 8/16/32). Users get handles; the "pointer" shown is the arena-relative payload offset.
 - Free-list allocator: address-ordered explicit free list, First / Best / Worst Fit (ties: lowest address),
@@ -112,9 +112,60 @@ rounded up to the alignment 8/16/32). Users get handles; the "pointer" shown is 
 - Metrics: live requested bytes, header bytes (all blocks), padding, free bytes, largest free block, largest possible
   request, failures; fragmentation indicator `1 - largest_free / total_free` (a chosen indicator, "not defined" when
   nothing is free). Outstanding allocations at the end are *potential* leaks, not proof of unreachable memory.
-- Sessions are deterministic scripts: Previous = earlier state, a new operation after Previous starts a new branch,
-  Undo removes the last operation, changing family / fit / arena / alignment replays from an empty heap.
-- Fragmentation preset: 768 B free in three blocks, largest 320 B, a 400-byte request (416 B block) fails.
+- Every public operation also records a structured trace (`HeapResult::trace`, `HeapEvKind`): request, each free
+  block examined by the search, the pick, split / no split, buddy list checks, buddy splits, allocation, zeroing,
+  freeing, each coalesce / buddy merge / stop, grow / shrink in place, copy, failure. It is recorded next to the
+  existing text events and does not change any decision.
+
+### The simplified page (Heap Allocation)
+
+The former Heap Laboratory (script editor, alignment, bytes-per-row zoom, hex dump, header values, preset combo) was
+simplified into an animated heap simulator. Module id `memory.heap` is unchanged (Module Visibility Manager).
+
+- **Configuration:** Allocator (Free List / Buddy System), Fit policy (First / Best / Worst Fit, shown only for the
+  free list), Heap size (256 / 512 / 1024 / 2048 / 4096 B, default 1024), Load Sample. Alignment is fixed at 16 B
+  internally (16-byte headers, 32-byte minimum block); the other allocator rules are unchanged.
+- **Operations:** Size + *Allocate (malloc)*; Elements × element size + *Zero-initialized allocate (calloc)*; click an
+  allocated block, then New size + *Resize (realloc)* or *Free*. Allocations get the ids A1, A2, ... (the heap
+  handle). Resize / Free are disabled until an allocated block is selected. An operation is appended after the
+  current step; after Prev it starts a new branch (the later steps are discarded, the status line says so). It pauses
+  playback first, so manual and automatic use never run at the same time. *Clear heap* removes every operation.
+- **Model (`core/heapanim.*`, pure):** `runHeapActions()` runs the operations on a new `Heap` and stores a complete
+  snapshot after each one (blocks, every heap byte, metrics, integrity check, how each payload was filled), so Prev
+  restores the exact state. `heapPhases(session, step)` builds the animation of one operation by replaying the
+  allocator's trace on the blocks before it: Request -> Searching (each free block examined: *fits* in yellow or *too
+  small*; First Fit stops at the first fit) -> Select block (with the policy's sentence) -> Split / No split ->
+  Allocate (green) -> Zero-fill (calloc) / Copy data, Release old block (realloc move) / Mark free -> Check
+  neighbours -> Coalesce / Check buddy -> Merge buddies, or Failed (red; nothing is allocated). No policy is
+  re-implemented in the animation; `test_heapanim` checks that the last phase of every step of every sample (all
+  three policies, both families) equals the allocator's real blocks.
+- **Heap map (`HeapMapView`):** address-ordered blocks with proportional widths; 1, 2, 4 or 8 rows chosen so that the
+  smallest block is wide enough for its label. Each block is labelled once (id or "free", requested / occupied size,
+  start offset) on its widest piece; a block that continues on the next row has dashed edges and "»" markers. Header
+  = dark stripe, padding / internal fragmentation = orange hatching, free = grey. Tags (checking, fits, too small,
+  chosen, new, freed, neighbour, merged, old, new place) repeat every colour in words. A request badge shows the block
+  size needed. The buddy system adds a simplified buddy tree (one row per block size, split blocks dashed with lines to
+  their two buddies).
+- **Inspector:** the current operation (phase title + one sentence), the selected block (id, start offset, requested
+  size, occupied size, state, header overhead, padding / internal fragmentation, how its contents were initialised:
+  "not initialised" for malloc, "zero-filled" for calloc, "first N B copied" after a realloc move) and the statistics:
+  total, requested payload, occupied by allocated blocks, free memory, active allocations, largest free block (and
+  largest possible malloc), external fragmentation (`1 - largest free / total free`, shown as "none" for one free
+  block and "not defined" when nothing is free), allocator overhead / internal fragmentation, plus a stacked bar
+  payload | headers | padding | free. Accounting: payload + headers + padding = occupied; occupied + free = heap size.
+- **History:** Step, Operation, Block, Size, Result. Warnings: *Allocation failed*, *Resize failed: A2 is unchanged*,
+  *Invalid free*, *Invalid resize*, and at the last step "N allocation(s) still in use ...: potential leaks if the
+  program ended now - they may still be needed". The integrity check runs after every step (tested, not displayed).
+- **Playback:** Run, Pause / Resume, Prev, Next, Reset (back to the empty heap, operations kept), speed (Stop hidden).
+  `PlaybackBar::setStepWeight` makes a step with many phases stay longer on screen; the speed changes only timing.
+  Pausing (or hiding the module) freezes the animation inside the step; it is never reset.
+- **Samples (five):** Basic Allocation and Freeing; Fragmentation (768 B free in three blocks, largest 320 B, a
+  400-byte request fails, a 150-byte one fits); Block Splitting and Coalescing (holes 304 / 96 / 208 B + tail: a
+  70-byte request goes to block @0 / @336 / @704 with First / Best / Worst Fit, then two-sided coalescing); Memory
+  Reallocation (shrink in place, grow in place, move with copy, calloc reuse, failed realloc keeps A2); Buddy
+  Allocation (1024 B split down to 64 B, merge only with the real buddy, back to one block).
+- The `heapPresets()` scripts and `runHeapScript()` remain in `core/heap.*` for `test_heap`; the page no longer uses
+  them.
 
 ## 5. Processes > System Monitor (Live System)
 
@@ -222,7 +273,7 @@ odd philosophers taking the right chopstick first break the circular wait. Viola
 3. File Allocation: Contiguous with 5 blocks fails although 11 blocks are free; Compare Algorithms; Linked and
    Indexed animations with pointers and index entries.
 4. File Recovery: Fully (100 %), Partially (57 %), Unrecoverable (0 %); restore into /recovered.
-5. Memory > Heap Laboratory: fit-policy preset, switch First / Best / Worst; fragmentation preset; buddy preset.
+5. Memory > Heap Allocation: Block Splitting and Coalescing sample, switch First / Best / Worst Fit at step 10; Fragmentation sample; Buddy Allocation sample.
 6. Processes > System Monitor: live CPU / memory, filter by "ossim", start the demo worker, suspend / resume it.
 7. Processes > Job Control: scenario 1, then type `compute 5 &`, `kill -STOP %1`, `fg %1`, `ctrl-z`; pipeline
    scenario; Live Linux demo.

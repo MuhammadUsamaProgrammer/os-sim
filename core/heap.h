@@ -59,6 +59,32 @@ struct HeapMetrics {
     double fragIndicator = 0;           // 1 - largestFree / freeBytes (chosen indicator)
 };
 
+// Structured trace of one public operation, recorded next to the text events (`events`). It
+// describes exactly what the allocator did, in order, so an animation can replay it without
+// re-implementing any policy (core/heapanim.h). Offsets are block offsets unless noted.
+enum class HeapEvKind {
+    Request,        // a = requested bytes, b = block size the allocator needs
+    Scan,           // free-list search visits a free block: a = offset, b = size, c = 1 if it fits
+    Pick,           // the fit policy chose a free block: a = offset, b = size
+    Split,          // block a is cut: b = bytes kept at a, c = offset of the free remainder, d = its size
+    NoSplit,        // block a (size b) is used whole: remainder c is below the minimum block
+    BuddyLook,      // buddy search checks the free list of block size a: b = free blocks in it
+    BuddyPick,      // buddy: free block a of size b is taken
+    BuddySplit,     // buddy: block a is split into halves of b bytes; c = offset of the buddy half
+    Allocated,      // block a (size b) now holds c requested bytes
+    Zeroed,         // calloc: a = payload offset, b = bytes set to zero
+    Freed,          // block a (size b) is marked free (before any merge)
+    Coalesce,       // free blocks merged into one free block: a = offset, b = size, c = absorbed block
+    BuddyMerge,     // buddy: block a + free buddy b -> free block of c bytes at min(a, b)
+    BuddyNoMerge,   // buddy: block a's buddy b (size c) is not free - merging stops
+    GrowInPlace,    // realloc: block a absorbs the adjacent free block b; c = combined size
+    ShrinkInPlace,  // realloc: block a keeps b bytes
+    Resized,        // realloc in place: block a (size b) now holds c requested bytes
+    Copy,           // realloc move: c payload bytes copied from payload a to payload b
+    Fail            // the operation was refused; the heap is unchanged
+};
+struct HeapEvent { HeapEvKind kind = HeapEvKind::Fail; int a = -1, b = -1, c = -1, d = -1; };
+
 struct HeapResult {
     bool ok = false;
     int handle = 0;                     // new / resulting handle (0 = null)
@@ -66,6 +92,7 @@ struct HeapResult {
     std::string message;
     std::string data;                   // read()
     std::vector<std::string> events;    // split / coalesce / move / buddy steps of this call
+    std::vector<HeapEvent> trace;       // the same steps, structured (malloc / calloc / realloc / free)
 };
 
 class Heap {
@@ -103,6 +130,8 @@ private:
     void makeBlock(int off, int size, bool isFree, int requested, uint32_t link);
     int roundUp(int n) const { return (n + cfg_.alignment - 1) / cfg_.alignment * cfg_.alignment; }
     HeapResult fail(const std::string& why);
+    void ev(HeapEvKind k, int a = -1, int b = -1, int c = -1, int d = -1) const { trace_.push_back({k, a, b, c, d}); }
+    HeapResult done(HeapResult r) const { r.trace = trace_; trace_.clear(); return r; }   // attaches the trace
     HeapResult guard() const;               // corrupted heap -> refuse
     // free-list family
     int pick(int need) const;
@@ -129,6 +158,7 @@ private:
     int nextHandle_ = 1;
     int allocations_ = 0, frees_ = 0, failures_ = 0;
     bool corrupted_ = false;
+    mutable std::vector<HeapEvent> trace_;  // structured trace of the running public operation
 };
 
 // ---- deterministic sessions for playback / undo / presets

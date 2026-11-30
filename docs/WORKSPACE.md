@@ -40,7 +40,7 @@ Stable identifiers are registered in `MainWindow::registerModules()`. Display na
     [x] Demand Paging                memory.demand
     [x] Swapping                     memory.swapping
     [x] Thrashing                    memory.thrashing
-    [x] Heap Laboratory              memory.heap
+    [x] Heap Allocation              memory.heap
 [x] Deadlock                         deadlock
 [x] Synchronization                  synchronization
 [x] Threads                          threads

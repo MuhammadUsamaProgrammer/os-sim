@@ -503,6 +503,30 @@ Status: done. Baseline before the change (commit f1adcfb): 0 warnings, ctest 21/
   forward through the history, back to the final chart, Prev during a replay pauses the engine, the reviewed tick
   stays on screen, Step at the live tick advances the engine); 3 consecutive runs green; `--layout-report`: 0 problems.
 
+## Memory: Heap Laboratory simplified into "Heap Allocation"
+- Problem: the Heap Laboratory was a script-based memory debugger (operation script, alignment, bytes per row, hex dump,
+  header values, preset combo, large statistics).
+- Changed: the Memory sub-tab is now **Heap Allocation** (same module id `memory.heap`). The page has only:
+  - Allocator (Free List / Buddy System), Fit policy (First / Best / Worst Fit, hidden for the buddy system), Heap size
+    (256-4096 B, default 1024) and Load Sample (five samples);
+  - Allocate (malloc), Zero-initialized allocate (calloc: elements x element size), Resize (realloc) and Free on the
+    selected block (click a block in the map; ids A1, A2, ...), Clear heap;
+  - Run / Pause-Resume / Prev / Next / Reset / speed.
+- Allocator (`core/heap.*`): behaviour unchanged; every public operation now also records a structured trace
+  (`HeapResult::trace`). `test_heap` is unchanged and passes.
+- New pure module `core/heapanim.*`: operations, sessions with a full snapshot per step (exact Prev), animation phases
+  replayed from the trace (search, candidates, choice, split, allocate, zero-fill, copy, free, neighbours, coalesce,
+  buddy split / merge, failure), essential statistics, the five samples.
+- New heap map: proportional blocks, wrapped rows with each block labelled once and "»" continuation markers, compact
+  header / padding, semantic colours with text tags, request badge, buddy tree. Simple inspector, statistics bar,
+  history (Step, Operation, Block, Size, Result) with short warnings ("potential leaks" for outstanding allocations).
+- `PlaybackBar::setStepWeight()` (optional, other pages unchanged): steps with many phases stay longer on screen.
+- Samples: heap 8 -> 5 (162 samples in total).
+- Run: `./build/gui/ossim` -> Memory -> Heap Allocation -> Load Sample -> Run; tests `./build/tests/test_heapanim`.
+- Tests (clean build `rm -rf build`): 0 warnings; ctest 30/30 (new `test_heapanim: 1367 checks, 0 failures`; `test_heap:
+  107 checks, 0 failures`, unchanged); `--selftest` exit 0 (720 PASS, 26 heap checks); ASan/UBSan build: `test_heap`,
+  `test_heapanim` and the self-test pass, no reports; `--layout-report 1366x768,1024x768,910x480`: 0 problems.
+
 ## Definition of done
 - [x] Clean build with zero warnings, all tests green.
 - [x] Every number of the project spec Section 6 is asserted in a test and passes.
@@ -521,6 +545,7 @@ Status: done. Baseline before the change (commit f1adcfb): 0 warnings, ctest 21/
 - [x] Storage & Files simplified: four visual pages; `test_fsanim`, `test_vfs`, self-test Storage section, layout report pass.
 - [x] I/O Management simplified: three animated modes, three samples, Compare Modes; `test_io`, `test_ioanim`, self-test I/O section, layout report pass.
 - [x] IPC simplified: three animated mechanisms with subtypes, six samples, Compare Mechanisms, live demos kept; `test_ipc`, `test_ipcanim`, self-test IPC section, layout report pass.
+- [x] Heap Allocation simplified: graphical malloc / calloc / realloc / free animated from the allocator trace, buddy tree, five samples; `test_heap`, `test_heapanim`, self-test heap section, layout report pass.
 
 ## Still to do by the student
 - Take the screenshots listed in `docs/screenshots/README.md`.

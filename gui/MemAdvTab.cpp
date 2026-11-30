@@ -67,8 +67,8 @@ MemAdvArea::MemAdvArea(MemoryTab* pr, QWidget* parent) : QTabWidget(parent), mem
     addTab(buildDemand(), "Demand Paging");
     addTab(buildSwap(), "Swapping");
     addTab(buildThrash(), "Thrashing");
-    heap_ = new HeapLabPage;                       // Phase 3: application-level heap (not OS allocation)
-    addTab(heap_, "Heap Laboratory");
+    heap_ = new HeapLabPage;                       // application-level heap (not OS allocation); id memory.heap
+    addTab(heap_, "Heap Allocation");
     connect(heap_, &HeapLabPage::logMessage, this, &MemAdvArea::logMessage);
 }
 

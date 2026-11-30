@@ -243,7 +243,7 @@ samples: each `SampleDef` has a stable id, name, description, module id (the Mod
 Manager id, e.g. `memory.heap`), category, mode, parameters, level, backing file and a loading
 handler (plus an optional run handler for *Load && Run*). `gui/SampleCatalog.cpp`
 (`MainWindow::registerSamples`) fills it with adapters over the EXISTING providers – core preset
-lists (`lifecyclePresets()`, `syncScenarios()`, `heapPresets()`, …), the tabs' own presets
+lists (`lifecyclePresets()`, `syncScenarios()`, `heapSamples()`, …), the tabs' own presets
 (`loadPreset(i)`) and the files in `samples/` – so no workload is defined twice. `SampleRegistry::load()`
 asks a guard (stop / pause a running simulation; confirm before replacing the shared Storage disk),
 calls the handler and emits `loaded()` once. `SampleButton` (ModuleKit) is the shared accent button;
@@ -451,6 +451,7 @@ the others finish. Without auto-recover the run stops in the deadlock. The logs 
 |---|---|---|
 | `test_vfs` | 214 | create / read / write / rename / copy / rmdir under all 3 strategies; permission precedence (owner `---` denied even with group `rwx`); directory search vs list (711 / 744); chmod / chown / chgrp rules; hard / symbolic / dangling links, ELOOP; descriptor offsets, `dup`, per-process tables, unlink while open; ENOSPC / EFBIG rollback; contiguous preset fails "largest run is 12" while linked / indexed succeed; recovery fixtures intact (verified bytes), partial (86 of 150 bytes), full overwrite, reuse-and-free, carving (unknown vs verified); restore never overwrites, preview on ENOSPC; image round trip and rejection of corrupt images; invariants after every scenario |
 | `test_heap` | 107 | aligned payloads (8 / 16 / 32), no overlap, accounting identity; split threshold; coalescing with both neighbours; First / Best / Worst Fit pick @16 / @352 / @720; fragmentation 768 free, largest 320, request fails; calloc zeroing and overflow; realloc in place / move with preserved data / failure keeps old; double / invalid free, bounds, leaks; buddy split chain, buddy = XOR, full merge; modelled corruption detected |
+| `test_heapanim` | 1367 | every animation of the five samples (all fit policies and both allocator families) ends in the allocator's real state; First / Best / Worst Fit choose block @0 / @336 / @704 (1 / 4 / 4 blocks scanned); split and two-sided coalescing; non-adjacent holes never merge; calloc payload zeroed; realloc shrink / grow in place, move with the first bytes copied, failed realloc keeps the block; buddy split chain 1024 -> 64, merge only with the real buddy; statistics add up; invalid free / resize warnings |
 | `test_sysmon` | 59 | /proc fixtures (names with `)`, missing fields, partitions skipped); CPU 50 % / per core 100 % and 0 %; process 50 % and 300 % of one core; zero interval and counter reset invalid; vanished processes; PID reuse; debounce (no alert storm) and hysteresis; bounded history; Linux smoke test sees its own PID |
 | `test_jobctl` | 98 | job id vs PID / PGID; background -> stop -> resume -> fg -> complete; Ctrl-Z / Ctrl-C; one foreground group in every snapshot; SIGTTIN; pipeline order `ABCDEF`, writer blocks on a full pipe, EOF; refused PIDs / commands; wait on a stopped job refused |
 | `test_rtsched` | 79 | A(2,5) B(4,7) H=35: U = 34/35, RM preemption at 5 and miss at 7 (B done at 8), EDF no miss; deadline equality on time; idle / offsets; RM and EDF ties; horizon semantics; overload with continue / abort (each miss counted once); no duplicate execution; validation |
@@ -626,9 +627,9 @@ producer-consumer and monitor 20 of 20 items with equal checksums.
   (B completes late at 8); EDF meets every deadline. RM bound for n = 2 is 0.8284, so RM is not guaranteed.
 - Block allocation, 36 blocks x 128 B: contiguous allocation of a 1600-byte file fails with 27 free blocks (largest
   run 12); linked (13 blocks, 4-byte pointers) and indexed (13 data + 1 index block) succeed.
-- Heap, 1024-byte arena, alignment 16: three holes 304 / 96 / 208 B and a 320 B tail - a 70-byte request is placed
-  at payload @16 (First Fit), @352 (Best Fit), @720 (Worst Fit). Fragmentation preset: 768 B free, largest block 320 B,
-  a 400-byte request fails.
+- Heap, 1024-byte heap, alignment 16: three holes 304 / 96 / 208 B and a 320 B tail - a 70-byte request (96 B block) is
+  placed in block @0 (First Fit), @336 (Best Fit, the exact hole, no split) or @704 (Worst Fit). Fragmentation sample:
+  768 B free in three blocks, largest 320 B, a 400-byte request fails, a 150-byte request still fits.
 - MLQ preset: average waiting 3.4 with 2 preemptions; MLFQ preset: P1 (burst 12) demoted twice, completes at 19.
 - Dining philosophers (random order, 150 seeds): the naive order deadlocked in 10 runs, the asymmetric order in none.
 - GUI self-test: 435 checks pass (301 reported before Phase 3; 666 after the System Call Laboratory); layout report: 0 problems on 24 pages at 10 window sizes and

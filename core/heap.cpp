@@ -59,6 +59,7 @@ void Heap::makeBlock(int off, int size, bool isFree, int requested, uint32_t lin
 
 HeapResult Heap::fail(const std::string& why) {
     ++failures_;
+    ev(HeapEvKind::Fail);
     HeapResult r;
     r.message = why;
     return r;
@@ -76,6 +77,7 @@ int Heap::pick(int need) const {
     int best = -1, bestSize = 0;
     for (int off = freeHead_, guardN = 0; off >= 0 && guardN < 10000; ++guardN) {
         int sz = (int)get(off, 0);
+        ev(HeapEvKind::Scan, off, sz, sz >= need ? 1 : 0);
         if (sz >= need) {
             if (cfg_.fit == FitAlgo::First) return off;
             bool better = best < 0 || (cfg_.fit == FitAlgo::Best ? sz < bestSize : sz > bestSize);
@@ -112,6 +114,7 @@ void Heap::insertFree(int off, std::vector<std::string>& ev) {
         int cs = (int)get(cur, 0);
         ev.push_back("coalesce: free block @" + std::to_string(off) + " (" + std::to_string(size) + " B) + next free block @" +
                      std::to_string(cur) + " (" + std::to_string(cs) + " B) = " + std::to_string(size + cs) + " B");
+        this->ev(HeapEvKind::Coalesce, off, size + cs, cur);
         size += cs;
         put(off, 0, (uint32_t)size);
         put(off, 3, get(cur, 3));
@@ -121,6 +124,7 @@ void Heap::insertFree(int off, std::vector<std::string>& ev) {
         if (prev + ps == off) {
             ev.push_back("coalesce: previous free block @" + std::to_string(prev) + " (" + std::to_string(ps) + " B) + block @" +
                          std::to_string(off) + " (" + std::to_string(size) + " B) = " + std::to_string(ps + size) + " B");
+            this->ev(HeapEvKind::Coalesce, prev, ps + size, off);
             put(prev, 0, (uint32_t)(ps + size));
             put(prev, 3, get(off, 3));
         }
@@ -129,6 +133,7 @@ void Heap::insertFree(int off, std::vector<std::string>& ev) {
 
 HeapResult Heap::allocFreeList(int n, std::vector<std::string>& ev) {
     int need = header_ + roundUp(std::max(n, 1));
+    this->ev(HeapEvKind::Request, n, need);
     int off = need <= cfg_.capacity ? pick(need) : -1;
     if (off < 0) {
         HeapMetrics m = metrics();
@@ -137,18 +142,22 @@ HeapResult Heap::allocFreeList(int n, std::vector<std::string>& ev) {
     }
     unlinkFree(off);
     int size = (int)get(off, 0);
+    this->ev(HeapEvKind::Pick, off, size);
     std::string how = std::string(fitAlgoName(cfg_.fit)) + " chose the free block @" + std::to_string(off) + " (" + std::to_string(size) + " B)";
     if (size - need >= minBlock()) {
+        this->ev(HeapEvKind::Split, off, need, off + need, size - need);
         makeBlock(off + need, size - need, true, 0, kNone);
         insertFree(off + need, ev);
         ev.push_back(how + "; split: " + std::to_string(need) + " B used, remainder @" + std::to_string(off + need) + " (" +
                      std::to_string(size - need) + " B) stays free");
         size = need;
     } else {
+        this->ev(HeapEvKind::NoSplit, off, size, size - need);
         ev.push_back(how + "; remainder " + std::to_string(size - need) + " B < minimum split size " + std::to_string(minBlock()) +
                      " B: the whole block is used (extra bytes = padding)");
     }
     makeBlock(off, size, false, n, 0);
+    this->ev(HeapEvKind::Allocated, off, size, n);
     HeapResult r;
     r.ok = true;
     r.offset = off + header_;
@@ -180,10 +189,15 @@ bool Heap::popBuddy(int off, int order) {
 
 HeapResult Heap::allocBuddy(int n, std::vector<std::string>& ev) {
     int need = header_ + std::max(n, 1);
+    this->ev(HeapEvKind::Request, n, need <= cfg_.capacity ? 1 << orderFor(need) : need);
     if (need > cfg_.capacity) return fail("request of " + std::to_string(n) + " B + header exceeds the arena");
     int k = orderFor(need);
     int j = k;
-    while (j <= maxOrder_ && buddyFree_[j].empty()) ++j;
+    while (j <= maxOrder_) {
+        this->ev(HeapEvKind::BuddyLook, 1 << j, (int)buddyFree_[j].size());
+        if (!buddyFree_[j].empty()) break;
+        ++j;
+    }
     if (j > maxOrder_) {
         HeapMetrics m = metrics();
         return fail("no free buddy block of order >= " + std::to_string(k) + " (" + std::to_string(1 << k) + " B): " + std::to_string(m.freeBytes) +
@@ -191,15 +205,18 @@ HeapResult Heap::allocBuddy(int n, std::vector<std::string>& ev) {
     }
     int off = buddyFree_[j].front();
     popBuddy(off, j);
+    this->ev(HeapEvKind::BuddyPick, off, 1 << j);
     while (j > k) {
         --j;
         int buddy = off + (1 << j);
         makeBlock(buddy, 1 << j, true, 0, kNone);
         pushBuddy(buddy, j);
+        this->ev(HeapEvKind::BuddySplit, off, 1 << j, buddy);
         ev.push_back("split: block @" + std::to_string(off) + " of " + std::to_string(1 << (j + 1)) + " B -> halves @" + std::to_string(off) +
                      " and @" + std::to_string(buddy) + " (buddies: " + std::to_string(off) + " XOR " + std::to_string(1 << j) + " = " + std::to_string(buddy) + ")");
     }
     makeBlock(off, 1 << k, false, n, 0);
+    this->ev(HeapEvKind::Allocated, off, 1 << k, n);
     ev.push_back("allocated a " + std::to_string(1 << k) + " B block (order " + std::to_string(k) + ") for " + std::to_string(n) + " B + " +
                  std::to_string(header_) + " B header: internal fragmentation " + std::to_string((1 << k) - header_ - n) + " B");
     HeapResult r;
@@ -213,11 +230,13 @@ void Heap::freeBuddy(int off, std::vector<std::string>& ev) {
     while (order < maxOrder_) {
         int buddy = off ^ (1 << order);
         if (!popBuddy(buddy, order)) {
+            this->ev(HeapEvKind::BuddyNoMerge, off, buddy, 1 << order);
             ev.push_back("buddy @" + std::to_string(buddy) + " of block @" + std::to_string(off) + " (" + std::to_string(1 << order) + " B) is not free: no merge");
             break;
         }
         ev.push_back("merge: block @" + std::to_string(off) + " + free buddy @" + std::to_string(buddy) + " -> " + std::to_string(1 << (order + 1)) +
                      " B block @" + std::to_string(std::min(off, buddy)));
+        this->ev(HeapEvKind::BuddyMerge, off, buddy, 1 << (order + 1));
         off = std::min(off, buddy);
         ++order;
     }
@@ -239,6 +258,7 @@ HeapResult Heap::allocate(int n, std::vector<std::string>& ev) {
 }
 
 void Heap::release(int off, std::vector<std::string>& ev) {
+    this->ev(HeapEvKind::Freed, off, (int)get(off, 0));
     if (cfg_.family == HeapFamily::FreeList) {
         int size = (int)get(off, 0);
         makeBlock(off, size, true, 0, kNone);
@@ -247,44 +267,48 @@ void Heap::release(int off, std::vector<std::string>& ev) {
 }
 
 HeapResult Heap::malloc(int n) {
+    trace_.clear();
     HeapResult g = guard();
     if (!g.ok) return g;
-    if (n < 0) return fail("malloc: negative size");
+    if (n < 0) return done(fail("malloc: negative size"));
     std::vector<std::string> ev;
     HeapResult r = allocate(n, ev);
     r.events = ev;
     if (r.ok) r.message = "malloc(" + std::to_string(n) + ") -> handle " + std::to_string(r.handle) + ", payload @" + std::to_string(r.offset) +
                           (n == 0 ? " (malloc(0): a unique minimum block in this model; it must still be freed)" : "");
     else r.message = "malloc(" + std::to_string(n) + ") failed: " + r.message;
-    return r;
+    return done(r);
 }
 
 HeapResult Heap::calloc(long long count, long long size) {
+    trace_.clear();
     HeapResult g = guard();
     if (!g.ok) return g;
-    if (count < 0 || size < 0) return fail("calloc: negative argument");
+    if (count < 0 || size < 0) return done(fail("calloc: negative argument"));
     if (count != 0 && size > INT_MAX / count)
-        return fail("calloc(" + std::to_string(count) + ", " + std::to_string(size) + "): count * size overflows - refused before allocating");
+        return done(fail("calloc(" + std::to_string(count) + ", " + std::to_string(size) + "): count * size overflows - refused before allocating"));
     int n = (int)(count * size);
     std::vector<std::string> ev;
     HeapResult r = allocate(n, ev);
-    if (!r.ok) { r.message = "calloc(" + std::to_string(count) + ", " + std::to_string(size) + ") failed: " + r.message; return r; }
+    if (!r.ok) { r.message = "calloc(" + std::to_string(count) + ", " + std::to_string(size) + ") failed: " + r.message; return done(r); }
     int blockSize = (int)get(r.offset - header_, 0);
     std::fill(arena_.begin() + r.offset, arena_.begin() + (r.offset - header_ + blockSize), 0);
+    this->ev(HeapEvKind::Zeroed, r.offset, blockSize - header_);
     ev.push_back("payload zeroed (" + std::to_string(blockSize - header_) + " B) - old contents of the reused block are gone");
     r.events = ev;
     r.message = "calloc(" + std::to_string(count) + ", " + std::to_string(size) + ") = " + std::to_string(n) + " zeroed bytes -> handle " +
                 std::to_string(r.handle) + ", payload @" + std::to_string(r.offset);
-    return r;
+    return done(r);
 }
 
 HeapResult Heap::free(int handle) {
+    trace_.clear();
     HeapResult g = guard();
     if (!g.ok) return g;
     if (handle == 0) { HeapResult r; r.ok = true; r.message = "free(0): freeing the null handle does nothing"; return r; }
     auto it = handles_.find(handle);
-    if (it == handles_.end()) return fail("free(" + std::to_string(handle) + "): invalid handle (never returned by this heap) - heap unchanged");
-    if (!it->second.live) return fail("free(" + std::to_string(handle) + "): DOUBLE FREE detected - the block was already freed (heap unchanged)");
+    if (it == handles_.end()) return done(fail("free(" + std::to_string(handle) + "): invalid handle (never returned by this heap) - heap unchanged"));
+    if (!it->second.live) return done(fail("free(" + std::to_string(handle) + "): DOUBLE FREE detected - the block was already freed (heap unchanged)"));
     std::vector<std::string> ev;
     int off = it->second.offset - header_;
     int size = (int)get(off, 0);
@@ -295,17 +319,18 @@ HeapResult Heap::free(int handle) {
     r.ok = true;
     r.events = ev;
     r.message = "free(" + std::to_string(handle) + "): block @" + std::to_string(off) + " (" + std::to_string(size) + " B) returned";
-    return r;
+    return done(r);
 }
 
 HeapResult Heap::realloc(int handle, int n) {
+    trace_.clear();
     HeapResult g = guard();
     if (!g.ok) return g;
     if (handle == 0) { HeapResult r = malloc(n); r.message = "realloc(0, " + std::to_string(n) + ") = " + r.message; return r; }
     auto it = handles_.find(handle);
-    if (it == handles_.end()) return fail("realloc: invalid handle " + std::to_string(handle));
-    if (!it->second.live) return fail("realloc: handle " + std::to_string(handle) + " was already freed (use after free refused)");
-    if (n < 0) return fail("realloc: negative size");
+    if (it == handles_.end()) return done(fail("realloc: invalid handle " + std::to_string(handle)));
+    if (!it->second.live) return done(fail("realloc: handle " + std::to_string(handle) + " was already freed (use after free refused)"));
+    if (n < 0) return done(fail("realloc: negative size"));
     if (n == 0) {
         HeapResult r = free(handle);
         r.handle = 0;
@@ -322,8 +347,11 @@ HeapResult Heap::realloc(int handle, int n) {
     bool inPlace = false;
     if (cfg_.family == HeapFamily::FreeList) {
         int need = header_ + roundUp(n);
+        this->ev(HeapEvKind::Request, n, need);
         if (need <= size) {
+            this->ev(HeapEvKind::ShrinkInPlace, off, size - need >= minBlock() ? need : size);
             if (size - need >= minBlock()) {
+                this->ev(HeapEvKind::Split, off, need, off + need, size - need);
                 makeBlock(off + need, size - need, true, 0, kNone);
                 insertFree(off + need, ev);
                 ev.push_back("shrink in place: tail @" + std::to_string(off + need) + " (" + std::to_string(size - need) + " B) freed");
@@ -335,7 +363,9 @@ HeapResult Heap::realloc(int handle, int n) {
             if (nxt < cfg_.capacity && get(nxt, 2) == kMagicFree && size + (int)get(nxt, 0) >= need) {
                 int total = size + (int)get(nxt, 0);
                 unlinkFree(nxt);
+                this->ev(HeapEvKind::GrowInPlace, off, nxt, total);
                 if (total - need >= minBlock()) {
+                    this->ev(HeapEvKind::Split, off, need, off + need, total - need);
                     makeBlock(off + need, total - need, true, 0, kNone);
                     insertFree(off + need, ev);
                     size = need;
@@ -344,19 +374,23 @@ HeapResult Heap::realloc(int handle, int n) {
                 inPlace = true;
             }
         }
-        if (inPlace) { makeBlock(off, size, false, n, (uint32_t)handle); a.requested = n; }
+        if (inPlace) { makeBlock(off, size, false, n, (uint32_t)handle); a.requested = n; this->ev(HeapEvKind::Resized, off, size, n); }
     } else {
         int k = orderFor(header_ + n), cur = log2i(size);
+        this->ev(HeapEvKind::Request, n, 1 << k);
         if (k <= cur) {
+            this->ev(HeapEvKind::ShrinkInPlace, off, 1 << k);
             while (cur > k) {
                 --cur;
                 int buddy = off + (1 << cur);
                 makeBlock(buddy, 1 << cur, true, 0, kNone);
                 pushBuddy(buddy, cur);
+                this->ev(HeapEvKind::BuddySplit, off, 1 << cur, buddy);
                 ev.push_back("shrink in place: upper half @" + std::to_string(buddy) + " (" + std::to_string(1 << cur) + " B) freed");
             }
             makeBlock(off, 1 << cur, false, n, (uint32_t)handle);
             a.requested = n;
+            this->ev(HeapEvKind::Resized, off, 1 << cur, n);
             inPlace = true;
         }
     }
@@ -364,16 +398,17 @@ HeapResult Heap::realloc(int handle, int n) {
         r.offset = a.offset;
         r.events = ev;
         r.message = "realloc(" + std::to_string(handle) + ", " + std::to_string(n) + "): resized in place, payload stays @" + std::to_string(a.offset);
-        return r;
+        return done(r);
     }
     // move: allocate first (the old block is still in use, so it cannot be chosen), copy, free old
     HeapResult nr = cfg_.family == HeapFamily::FreeList ? allocFreeList(n, ev) : allocBuddy(n, ev);
     if (!nr.ok) {
         nr.message = "realloc(" + std::to_string(handle) + ", " + std::to_string(n) + ") failed: " + nr.message + " - the OLD allocation is unchanged";
-        return nr;
+        return done(nr);
     }
     int keep = std::min(a.requested, n);
     std::copy(arena_.begin() + a.offset, arena_.begin() + a.offset + keep, arena_.begin() + nr.offset);
+    this->ev(HeapEvKind::Copy, a.offset, nr.offset, keep);
     put(nr.offset - header_, 3, (uint32_t)handle);
     int oldOff = a.offset;
     release(off, ev);
@@ -384,7 +419,7 @@ HeapResult Heap::realloc(int handle, int n) {
     r.events = ev;
     r.message = "realloc(" + std::to_string(handle) + ", " + std::to_string(n) + "): moved @" + std::to_string(oldOff) + " -> @" + std::to_string(nr.offset) +
                 " (" + std::to_string(keep) + " bytes preserved)";
-    return r;
+    return done(r);
 }
 
 HeapResult Heap::write(int handle, int offset, const std::string& bytes) {

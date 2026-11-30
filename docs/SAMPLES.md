@@ -3,7 +3,7 @@
 Every module and sub-module of OS-Sim has a prominent **Load Sample** button at the top of its
 configuration panel. It opens the samples of *that* module only, grouped into categories. Loading a
 sample fills the inputs (and clears old results); it never starts the simulation unless you choose
-**Load && Run** in the *Browse samples* dialog. 165 samples in 25 modules (Processes > System Call Laboratory and Storage & Files > File Recovery use their own buttons - six simulations and three scenarios - as the selector, so those two pages have no extra Load Sample button).
+**Load && Run** in the *Browse samples* dialog. 162 samples in 25 modules (Processes > System Call Laboratory and Storage & Files > File Recovery use their own buttons - six simulations and three scenarios - as the selector, so those two pages have no extra Load Sample button).
 
 ## Load Sample vs Load File
 
@@ -18,7 +18,7 @@ sample fills the inputs (and clears old results); it never starts the simulation
 ```
 core preset providers            tab presets / setters             samples/*.csv *.txt
 (lifecyclePresets, syncScenarios, (loadPreset(i), loadScenario(i),   (embedded as :/samples,
- heapPresets, ipcPresets, ...)     loadCsv, loadFile, prefill...)     ui::samplesDir())
+ heapSamples, ipcPresets, ...)     loadCsv, loadFile, prefill...)     ui::samplesDir())
             \                              |                              /
              +-------------- gui/SampleCatalog.cpp (adapters) ------------+
                                            |
@@ -199,19 +199,15 @@ Memory > Thrashing [memory.thrashing] - 2 sample(s)
     - Cyclic 0 1 2 3 x5, LRU, 3 vs 4 frames  (Thrashing / working set)
   Basic Examples
     - Locality string, 3 vs 6 frames  (Thrashing / working set)
-Memory > Heap Laboratory [memory.heap] - 8 sample(s)
+Memory > Heap Allocation [memory.heap] - 5 sample(s)
   Basic Examples
-    - Basics: split, free, coalesce  (Free list (first/best/worst fit), First Fit)
+    - Basic Allocation and Freeing  (Free List, First Fit)
   Advanced Scenarios
-    - First / Best / Worst Fit choice  (Free list (first/best/worst fit), Best Fit)
-    - Fragmentation: enough free space, no block  (Free list (first/best/worst fit), First Fit)
-    - realloc: in place, move, failure  (Free list (first/best/worst fit), First Fit)
-    - calloc zeroing and overflow check  (Free list (first/best/worst fit), First Fit)
-  Special Cases
-    - Errors: double free, invalid handle, bounds, leak  (Free list (first/best/worst fit), First Fit)
-    - Corruption inside the model  (Free list (first/best/worst fit), First Fit)
+    - Fragmentation  (Free List, First Fit)
+    - Block Splitting and Coalescing  (Free List, First Fit)
+    - Memory Reallocation  (Free List, First Fit)
   Algorithm-Specific Examples
-    - Buddy allocator: split and merge  (Buddy allocator)
+    - Buddy Allocation  (Buddy System)
 Deadlock [deadlock] - 6 sample(s)
   Course Examples
     - Safe state (Banker's sample)  (Banker's safety algorithm, samples/banker_sample.txt)
