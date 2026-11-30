@@ -11,6 +11,8 @@
 #include <QPainterPath>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QTabWidget>
+#include <QTimer>
 #include <QTableWidget>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -580,6 +582,8 @@ HeapLabPage::HeapLabPage(QWidget* parent) : QWidget(parent) {
     callocHint->setWordWrap(true);
     selLabel_ = new QLabel;
     selLabel_->setWordWrap(true);
+    target_ = new QComboBox;
+    target_->setToolTip("The allocation that Resize and Free act on (or click a block in the heap map / a row in the Allocations table)");
     reallocSize_ = spin(1, 4096, 200, " B");
     reallocSize_->setToolTip("New size of the selected allocation");
     bResize_ = new QPushButton("Resize (realloc)");
@@ -599,6 +603,7 @@ HeapLabPage::HeapLabPage(QWidget* parent) : QWidget(parent) {
     ol->addRow("Elements:", cw);
     ol->addRow(bCalloc_);
     ol->addRow(callocHint);
+    ol->addRow("Block:", target_);
     ol->addRow(selLabel_);
     ol->addRow("New size:", reallocSize_);
     ol->addRow(bResize_);
@@ -646,13 +651,33 @@ HeapLabPage::HeapLabPage(QWidget* parent) : QWidget(parent) {
     history_->setSelectionBehavior(QAbstractItemView::SelectRows);
     history_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     history_->horizontalHeader()->setStretchLastSection(true);
+    allocs_ = new QTableWidget(0, 6);
+    allocs_->setHorizontalHeaderLabels({"Block", "Start", "Requested (B)", "Occupied", "Contents", ""});
+    allocs_->horizontalHeaderItem(2)->setToolTip("Double-click and type a new size to resize this block (realloc)");
+    allocs_->verticalHeader()->setVisible(false);
+    allocs_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    allocs_->setSelectionMode(QAbstractItemView::SingleSelection);
+    allocs_->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed | QAbstractItemView::AnyKeyPressed);
+    allocs_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    allocs_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Stretch);
+    auto* allocHint = new QLabel("Click a row to select a block; double-click <i>Requested</i> and type a new size to resize it; "
+                                 "<i>Free</i> releases that block.");
+    allocHint->setWordWrap(true);
+    auto* allocPage = new QWidget;
+    auto* apl = new QVBoxLayout(allocPage);
+    apl->setContentsMargins(0, 0, 0, 0);
+    apl->addWidget(allocHint);
+    apl->addWidget(allocs_, 1);
+    auto* tabs = new QTabWidget;
+    tabs->addTab(allocPage, "Allocations");
+    tabs->addTab(history_, "Operation history");
     auto* bottom = new QWidget;
     auto* bl = new QVBoxLayout(bottom);
     bl->setContentsMargins(0, 0, 0, 0);
     bl->addWidget(warning_);
-    bl->addWidget(history_, 1);
+    bl->addWidget(tabs, 1);
 
-    assembleModule(this, header_, cfgW, map_, titledBox("Inspector", insW), bar_, titledBox("Operation history", bottom));
+    assembleModule(this, header_, cfgW, map_, titledBox("Inspector", insW), bar_, bottom);
 
     for (QComboBox* c : {family_, fit_, capacity_})
         connect(c, &QComboBox::currentIndexChanged, this, [this] {
@@ -666,6 +691,34 @@ HeapLabPage::HeapLabPage(QWidget* parent) : QWidget(parent) {
     connect(bFree_, &QPushButton::clicked, this, [this] { freeSelected(); });
     connect(bClear_, &QPushButton::clicked, this, [this] { clearHeap(); });
     connect(map_, &HeapMapView::blockClicked, this, &HeapLabPage::selectBlock);
+    connect(target_, &QComboBox::currentIndexChanged, this, [this](int i) {
+        if (syncing_ || i < 0) return;
+        int id = target_->itemData(i).toInt();
+        if (id > 0) QTimer::singleShot(0, this, [this, id] { selectId(id); });   // the combo is refilled by selectId
+    });
+    connect(allocs_, &QTableWidget::cellClicked, this, [this](int row, int) {
+        if (auto* it = allocs_->item(row, 0)) {
+            int id = it->data(Qt::UserRole).toInt();
+            QTimer::singleShot(0, this, [this, id] { selectId(id); });              // the table is rebuilt by selectId
+        }
+    });
+    connect(allocs_, &QTableWidget::cellChanged, this, [this](int row, int col) {
+        if (syncing_ || col != 2) return;
+        auto* idItem = allocs_->item(row, 0);
+        auto* it = allocs_->item(row, 2);
+        if (!idItem || !it) return;
+        int id = idItem->data(Qt::UserRole).toInt(), old = it->data(Qt::UserRole).toInt();
+        bool ok = false;
+        int v = it->text().trimmed().remove("B").trimmed().toInt(&ok);
+        if (!ok || v < 1 || v > 4096) {
+            ui::warn(this, "Enter a new size between 1 and 4096 bytes.");
+            QTimer::singleShot(0, this, [this] { refreshAllocations(); });
+            return;
+        }
+        if (v == old) return;
+        // the table is rebuilt by the operation: run it after this signal returns
+        QTimer::singleShot(0, this, [this, id, v] { if (selectId(id)) resizeSelected(v); });
+    });
     connect(map_, &HeapMapView::phaseChanged, this, &HeapLabPage::onPhase);
     connect(map_, &HeapMapView::animationFinished, this, [this] { refreshStats(bar_->position()); });
     connect(bar_, &PlaybackBar::positionChanged, this, &HeapLabPage::onStep);
@@ -745,6 +798,7 @@ bool HeapLabPage::rebuild(int keepPos) {
 bool HeapLabPage::apply(const HeapAction& a) {
     bar_->pause();
     map_->finish();
+    bool hadSelection = current() && selId_ > 0 && current()->contents.count(selId_);
     int pos = bar_->position();
     int discarded = std::max(0, (int)actions_.size() - pos);
     actions_.resize(std::min((int)actions_.size(), pos));     // a new operation after Prev starts a new branch
@@ -752,7 +806,8 @@ bool HeapLabPage::apply(const HeapAction& a) {
     if (!rebuild(pos)) { actions_.pop_back(); return false; }
     const HeapSimStep& st = session_.steps.back();
     // the block created by this operation becomes the selection (it follows realloc moves)
-    if (st.result.ok && (a.kind == HeapOpKind::Malloc || a.kind == HeapOpKind::Calloc || a.kind == HeapOpKind::Realloc)) selId_ = st.block;
+    // a new allocation becomes the selection only when no allocation is selected (the user's choice is kept)
+    if (st.result.ok && (a.kind == HeapOpKind::Malloc || a.kind == HeapOpKind::Calloc) && !hadSelection) selId_ = st.block;
     bar_->next();                                              // animate the new step
     QString msg = q(heapActionText(a)) + ": " + q(st.result.ok ? st.outcome : st.warning);
     if (discarded > 0) msg += QString(" (new branch: %1 later step(s) discarded)").arg(discarded);
@@ -880,7 +935,52 @@ void HeapLabPage::refreshButtons() {
     if (s) for (const HeapBlock& x : s->blocks) if ((live && !x.free && x.handle == selId_) || (!live && x.offset == selOffset_ && x.free)) b = &x;
     if (live && b) selLabel_->setText(QString("Selected: <b>%1</b> (%2 B at @%3)").arg(idName(selId_)).arg(b->requested).arg(b->offset));
     else if (b) selLabel_->setText(QString("Selected: free block @%1 (%2 B). Select an allocated block to resize or free it.").arg(b->offset).arg(b->size));
-    else selLabel_->setText("Selected: none. Click an allocated block in the heap map to resize or free it.");
+    else selLabel_->setText("Selected: none. Choose a block above, click one in the heap map or in the Allocations table.");
+    refreshAllocations();
+}
+
+void HeapLabPage::refreshAllocations() {
+    const HeapSimStep* s = current();
+    syncing_ = true;
+    target_->clear();
+    allocs_->setRowCount(0);
+    if (s) {
+        for (const HeapBlock& b : s->blocks) {
+            if (b.free) continue;
+            target_->addItem(QString("%1 (%2 B @%3)").arg(idName(b.handle)).arg(b.requested).arg(b.offset), b.handle);
+            int r = allocs_->rowCount();
+            allocs_->insertRow(r);
+            auto ro = [](const QString& t) { return ui::roItem(t); };
+            auto* idIt = ro(idName(b.handle));
+            idIt->setData(Qt::UserRole, b.handle);
+            allocs_->setItem(r, 0, idIt);
+            allocs_->setItem(r, 1, ro(QString("@%1").arg(b.offset)));
+            auto* req = new QTableWidgetItem(QString::number(b.requested));
+            req->setData(Qt::UserRole, b.requested);
+            req->setToolTip("Double-click and type a new size to resize " + idName(b.handle) + " (realloc)");
+            req->setTextAlignment(Qt::AlignCenter);
+            allocs_->setItem(r, 2, req);
+            allocs_->setItem(r, 3, ro(QString("%1 B").arg(b.size)));
+            auto cit = s->contents.find(b.handle);
+            auto* c = ro(cit != s->contents.end() ? q(cit->second) : QString());
+            c->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+            allocs_->setItem(r, 4, c);
+            auto* fb = new QPushButton("Free");
+            fb->setToolTip("free(" + idName(b.handle) + ")");
+            int id = b.handle;
+            connect(fb, &QPushButton::clicked, this, [this, id] {
+                QTimer::singleShot(0, this, [this, id] { if (selectId(id)) freeSelected(); });
+            });
+            allocs_->setCellWidget(r, 5, fb);
+            if (b.handle == selId_) allocs_->selectRow(r);
+        }
+    }
+    if (target_->count() == 0) target_->addItem("(no allocations)", 0);
+    int i = target_->findData(selId_);
+    target_->setCurrentIndex(i >= 0 ? i : 0);
+    target_->setEnabled(target_->itemData(0).toInt() > 0);
+    if (i < 0) allocs_->clearSelection();
+    syncing_ = false;
 }
 
 void HeapLabPage::refreshInspector() {

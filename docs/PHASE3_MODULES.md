@@ -125,9 +125,12 @@ simplified into an animated heap simulator. Module id `memory.heap` is unchanged
 - **Configuration:** Allocator (Free List / Buddy System), Fit policy (First / Best / Worst Fit, shown only for the
   free list), Heap size (256 / 512 / 1024 / 2048 / 4096 B, default 1024), Load Sample. Alignment is fixed at 16 B
   internally (16-byte headers, 32-byte minimum block); the other allocator rules are unchanged.
-- **Operations:** Size + *Allocate (malloc)*; Elements × element size + *Zero-initialized allocate (calloc)*; click an
-  allocated block, then New size + *Resize (realloc)* or *Free*. Allocations get the ids A1, A2, ... (the heap
-  handle). Resize / Free are disabled until an allocated block is selected. An operation is appended after the
+- **Operations:** Size + *Allocate (malloc)*; Elements × element size + *Zero-initialized allocate (calloc)*; choose
+  the block in the **Block** list (or click it in the heap map, or a row of the **Allocations** table), then New size +
+  *Resize (realloc)* or *Free*. Allocations get the ids A1, A2, ... (the heap handle). Resize / Free are disabled
+  until an allocated block is selected. A new allocation becomes the selection only when no allocation is selected,
+  so the user's choice is never replaced. The **Allocations** tab (bottom) lists every live block (start, requested,
+  occupied, contents): double-click *Requested* and type a size to resize that block, or press its *Free* button. An operation is appended after the
   current step; after Prev it starts a new branch (the later steps are discarded, the status line says so). It pauses
   playback first, so manual and automatic use never run at the same time. *Clear heap* removes every operation.
 - **Model (`core/heapanim.*`, pure):** `runHeapActions()` runs the operations on a new `Heap` and stores a complete
@@ -153,7 +156,7 @@ simplified into an animated heap simulator. Module id `memory.heap` is unchanged
   largest possible malloc), external fragmentation (`1 - largest free / total free`, shown as "none" for one free
   block and "not defined" when nothing is free), allocator overhead / internal fragmentation, plus a stacked bar
   payload | headers | padding | free. Accounting: payload + headers + padding = occupied; occupied + free = heap size.
-- **History:** Step, Operation, Block, Size, Result. Warnings: *Allocation failed*, *Resize failed: A2 is unchanged*,
+- **History** (second bottom tab): Step, Operation, Block, Size, Result. Warnings: *Allocation failed*, *Resize failed: A2 is unchanged*,
   *Invalid free*, *Invalid resize*, and at the last step "N allocation(s) still in use ...: potential leaks if the
   program ended now - they may still be needed". The integrity check runs after every step (tested, not displayed).
 - **Playback:** Run, Pause / Resume, Prev, Next, Reset (back to the empty heap, operations kept), speed (Stop hidden).

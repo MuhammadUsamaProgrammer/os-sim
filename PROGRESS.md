@@ -522,6 +522,10 @@ Status: done. Baseline before the change (commit f1adcfb): 0 warnings, ctest 21/
   history (Step, Operation, Block, Size, Result) with short warnings ("potential leaks" for outstanding allocations).
 - `PlaybackBar::setStepWeight()` (optional, other pages unchanged): steps with many phases stay longer on screen.
 - Samples: heap 8 -> 5 (162 samples in total).
+- Follow-up (student feedback: "Free / Resize act on the latest allocation, tables not editable"): a **Block** list
+  chooses the allocation that Resize / Free act on; a new allocation no longer replaces an existing selection; new
+  editable **Allocations** tab (click a row to select, edit *Requested* to realloc, a Free button per row). Self-test
+  +3 heap checks (723 PASS), ctest 30/30, layout report 0 problems.
 - Run: `./build/gui/ossim` -> Memory -> Heap Allocation -> Load Sample -> Run; tests `./build/tests/test_heapanim`.
 - Tests (clean build `rm -rf build`): 0 warnings; ctest 30/30 (new `test_heapanim: 1367 checks, 0 failures`; `test_heap:
   107 checks, 0 failures`, unchanged); `--selftest` exit 0 (720 PASS, 26 heap checks); ASan/UBSan build: `test_heap`,

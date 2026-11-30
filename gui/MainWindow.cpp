@@ -1722,12 +1722,29 @@ int MainWindow::runSelfTest() {
         settle();
         stCheck(hl->view()->phaseIndex() == hl->view()->phaseCount() - 1 && heapVisEqual(hl->view()->phase()->blocks, hl->current()->blocks),
                 "heap: the animation ends in the allocator's real state");
-        stCheck(hl->allocate(200) && hl->zeroAllocate(4, 16) && hl->selectedId() == 3, "heap: A2 (malloc) and A3 (calloc) allocated");
+        stCheck(hl->allocate(200) && hl->zeroAllocate(4, 16) && hl->selectedId() == 1, "heap: A2 and A3 allocated; the user's selection (A1) is kept");
         settle();
+        stCheck(hl->targetCombo()->count() == 3 && hl->allocTable()->rowCount() == 3 && hl->targetCombo()->currentData().toInt() == 1,
+                "heap: the Block list and the Allocations table show A1, A2, A3 (A1 selected)");
+        hl->targetCombo()->setCurrentIndex(hl->targetCombo()->findData(3));
+        waitFor([&] { return hl->selectedId() == 3; }, 1000);
         const HeapSimStep& z = hl->session().steps.back();
         bool zero = true;
         for (int k = 0; k < 64; ++k) zero = zero && z.arena[z.result.offset + k] == 0;
         stCheck(zero && hl->inspectorText().contains("zero-filled"), "heap: calloc zero-fills the payload and the inspector says so");
+        // choose A1 (not the latest) and free it; then resize A3 by editing the Allocations table
+        hl->targetCombo()->setCurrentIndex(hl->targetCombo()->findData(1));
+        waitFor([&] { return hl->selectedId() == 1; }, 1000);
+        stCheck(hl->freeSelected() && hl->session().steps.back().action.kind == HeapOpKind::Free && hl->session().steps.back().action.block == 1,
+                "heap: Free acts on the block chosen in the Block list (A1), not on the latest allocation");
+        settle();
+        int row3 = -1;
+        for (int r = 0; r < hl->allocTable()->rowCount(); ++r) if (hl->allocTable()->item(r, 0)->data(Qt::UserRole).toInt() == 3) row3 = r;
+        if (row3 >= 0) hl->allocTable()->item(row3, 2)->setText("40");
+        waitFor([&] { return hl->session().steps.back().action.kind == HeapOpKind::Realloc; }, 2000);
+        stCheck(row3 >= 0 && hl->session().steps.back().action.block == 3 && hl->session().steps.back().action.size == 40 && hl->session().steps.back().result.ok,
+                "heap: editing Requested in the Allocations table resizes that block (realloc A3 to 40 B)");
+        settle();
         // click A2 in the map
         int a2 = -1;
         for (const HeapBlock& b : hl->current()->blocks) if (!b.free && b.handle == 2) a2 = b.offset;

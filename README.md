@@ -284,8 +284,8 @@ remembered between runs. Details: `docs/WORKSPACE.md`.
   size, press Run (or Compare Algorithms). *File Recovery* - click a scenario and press Run; Restore writes the
   recovered data into /recovered on the simulation disk.
 - **Memory > Heap Allocation:** choose the allocator (Free List with a fit policy, or Buddy System) and the heap size,
-  or Load Sample and press Run. Manual use: enter a size and press Allocate; click an allocated block to select it, then
-  Resize or Free it. Prev / Next step through the operations (an operation after Prev starts a new branch).
+  or Load Sample and press Run. Manual use: enter a size and press Allocate; choose a block in the Block list (or click it in
+  the map or the Allocations table), then Resize or Free it; in the Allocations table you can also type a new size. Prev / Next step through the operations (an operation after Prev starts a new branch).
 - **Processes > System Monitor:** sampling starts when the page is shown (Start / Pause / Stop); filter, sort, use the
   tree; the demo worker box starts a bounded worker that can be suspended, resumed, stopped or killed (confirmation).
 - **Processes > Job Control:** pick a scenario and play it, or type commands (`help`), or use the buttons.

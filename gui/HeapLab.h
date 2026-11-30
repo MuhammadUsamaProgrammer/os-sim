@@ -104,6 +104,8 @@ public:
     QPushButton* resizeButton() const { return bResize_; }
     QPushButton* freeButton() const { return bFree_; }
     QWidget* fitRowWidget() const { return fit_; }
+    QComboBox* targetCombo() const { return target_; }      // Block: which allocation Resize / Free act on
+    QTableWidget* allocTable() const { return allocs_; }    // live allocations (Requested editable = realloc)
     QString inspectorText() const;
     QString explanationText() const;
     QString statsText() const;
@@ -120,6 +122,7 @@ private:
     void refreshStats(int step);
     void refreshButtons();
     void refreshHistory();
+    void refreshAllocations();                   // Block combo + Allocations table for the current step
     bool readConfig(HeapConfig& c, QString& err) const;
     void syncFitRow();
 
@@ -130,6 +133,8 @@ private:
     QSpinBox *mallocSize_, *callocCount_, *callocSize_, *reallocSize_;
     QPushButton *bMalloc_, *bCalloc_, *bResize_, *bFree_, *bClear_;
     QLabel *selLabel_;
+    QComboBox* target_;
+    QTableWidget* allocs_;
     HeapMapView* map_;
     QLabel *blockInfo_, *explain_, *stats_;
     HeapUsageBar* usage_;
@@ -140,5 +145,5 @@ private:
     std::vector<HeapAction> actions_;
     std::vector<double> weights_;                // playback weight of each step
     int sample_ = 0, selId_ = 0, selOffset_ = -1;
-    bool loading_ = false;
+    bool loading_ = false, syncing_ = false;
 };

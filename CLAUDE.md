@@ -573,7 +573,8 @@ animation phase from the allocator's structured trace `HeapResult::trace`, `heap
 behaviour in `core/heap.*` and `test_heap` unchanged (the trace only records what happens); the Memory sub-tab is
 "Heap Allocation" with the same id `memory.heap`; the page offers only Allocator (Free List / Buddy System), Fit policy
 (Free List only), Heap size, Load Sample (exactly five samples), Allocate / Zero-initialized allocate / Resize / Free
-on the selected block, Clear heap and Run / Pause-Resume / Prev / Next / Reset / speed (Stop hidden); no script,
+on the block chosen in the Block list / map / editable Allocations table (a new allocation never replaces an existing
+selection), Clear heap and Run / Pause-Resume / Prev / Next / Reset / speed (Stop hidden); no script,
 alignment, zoom, hex dump or header values in the GUI; the last animation phase must equal the allocator's blocks;
 outstanding allocations are "potential leaks". Tests: `test_heap`, `test_heapanim`, self-test heap section.
 
